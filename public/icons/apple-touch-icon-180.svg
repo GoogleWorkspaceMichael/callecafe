@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180" role="img" aria-label="Calle Cafe">
+  <rect width="180" height="180" fill="#1C0F0A"/>
+  <path d="M52 72h64v32c0 21-14 34-32 34s-32-13-32-34V72z" fill="#F1E9DB"/>
+  <path d="M116 82h9c11 0 17 6 17 15s-6 15-17 15h-9" fill="none" stroke="#C67C4E" stroke-width="8" stroke-linecap="round"/>
+  <path d="M69 57c0-7 8-9 8-17M88 57c0-7 8-9 8-17M107 57c0-7 8-9 8-17" fill="none" stroke="#C67C4E" stroke-width="6" stroke-linecap="round"/>
+  <path d="M44 146h80" stroke="#C67C4E" stroke-width="7" stroke-linecap="round"/>
+</svg>

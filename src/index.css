@@ -1,0 +1,82 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    font-family: 'Inter', system-ui, sans-serif;
+    background-color: #FAF8F5;
+    color: #1C0F0A;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1, h2, h3, h4, .font-heading {
+    font-family: 'Outfit', system-ui, sans-serif;
+  }
+
+  button, a, input, select, textarea {
+    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-caramel focus-visible:ring-offset-2 focus-visible:ring-offset-canvasLight;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+@layer components {
+  .glass-panel {
+    @apply bg-white/80 backdrop-blur-xl border border-white/40 shadow-glass;
+  }
+
+  .coffee-card {
+    @apply bg-white rounded-3xl border border-stone-200/80 shadow-glass transition-all duration-200 hover:border-caramel/50 hover:shadow-[0_12px_36px_rgb(28_15_10_/_0.07)];
+  }
+
+  .btn-primary {
+    @apply inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-2xl bg-espresso text-latte font-semibold text-sm transition-all duration-200 hover:bg-roast active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed touch-manipulation select-none;
+  }
+
+  .btn-caramel {
+    @apply inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 rounded-2xl bg-caramel text-white font-semibold text-sm transition-all duration-200 hover:brightness-95 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed touch-manipulation select-none;
+  }
+
+  .btn-ghost {
+    @apply inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2 rounded-2xl bg-latte/60 text-espresso font-medium text-sm border border-stone-200/80 transition-all duration-200 hover:bg-latte active:scale-[0.98] disabled:opacity-50 touch-manipulation select-none;
+  }
+
+  .input-field {
+    @apply w-full min-h-[44px] px-4 py-2.5 rounded-2xl bg-white border border-stone-200 text-textDark text-base md:text-sm placeholder:text-stone-400 transition-colors focus:border-caramel;
+  }
+
+  .safe-pt {
+    padding-top: env(safe-area-inset-top);
+  }
+
+  .safe-pb {
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes brew-spin {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes brew-spin-reverse {
+  to { transform: rotate(-360deg); }
+}
+
+.animate-brew-spin {
+  animation: brew-spin 1.15s linear infinite;
+}
+
+.animate-brew-spin-reverse {
+  animation: brew-spin-reverse 1.8s linear infinite;
+}

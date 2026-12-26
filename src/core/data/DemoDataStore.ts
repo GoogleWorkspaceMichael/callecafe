@@ -1,0 +1,226 @@
+import type {
+  ApprovalRecord, BranchShiftTemplate, Delivery, Grievance, Holiday, JobOrder,
+  LeaveRequest, Location, Memo, Recipe, SalesRecord, Shift, ShiftLog, Staff,
+  SupplyRequest, Timesheet
+} from '../../types/database.types';
+import type { ICryptoService } from '../interfaces/IDataIO';
+
+export interface CalleDatabase {
+  locations: Location[];
+  branch_shift_templates: BranchShiftTemplate[];
+  staff: Staff[];
+  shifts: Shift[];
+  shift_logs: ShiftLog[];
+  timesheets: Timesheet[];
+  hr_approvals: ApprovalRecord[];
+  holidays: Holiday[];
+  leaves: LeaveRequest[];
+  sales_data: SalesRecord[];
+  grievances: Grievance[];
+  memos: Memo[];
+  supply_requests: SupplyRequest[];
+  deliveries: Delivery[];
+  job_orders: JobOrder[];
+  recipes: Recipe[];
+}
+
+export const todayIso = (): string => new Date().toISOString().slice(0, 10);
+
+export function createSeedDatabase(crypto: ICryptoService): CalleDatabase {
+  const today = todayIso();
+  const enc = (name: string) => crypto.encryptName(name);
+
+  const locations: Location[] = [
+    { id: 1, name: 'Calle España', location_type: 'Store', open_time: '08:00', close_time: '02:00', is_24_hours: false, region_code: 'NCR', cluster_zone: 'MANILA_U_BELT', base_rate: 80.63, out_of_region_per_diem: 350, reg_min_staff: 8, reg_max_staff: 15, peak_min_staff: 10, peak_max_staff: 17, peak_days: ['Friday', 'Saturday', 'Sunday'], status: 'Active' },
+    { id: 2, name: 'Calle Taft', location_type: 'Store', open_time: '08:00', close_time: '02:00', is_24_hours: false, region_code: 'NCR', cluster_zone: 'MANILA_U_BELT', base_rate: 80.63, out_of_region_per_diem: 350, reg_min_staff: 15, reg_max_staff: 17, peak_min_staff: 17, peak_max_staff: 17, peak_days: ['Friday', 'Saturday', 'Sunday'], status: 'Active' },
+    { id: 3, name: 'Calle Intramuros', location_type: 'Store', open_time: '08:00', close_time: '02:00', is_24_hours: false, region_code: 'NCR', cluster_zone: 'MANILA_U_BELT', base_rate: 80.63, out_of_region_per_diem: 350, reg_min_staff: 8, reg_max_staff: 14, peak_min_staff: 10, peak_max_staff: 16, peak_days: ['Friday', 'Saturday', 'Sunday'], status: 'Active' },
+    { id: 4, name: 'Calle Dapitan', location_type: 'Store', open_time: '08:00', close_time: '02:00', is_24_hours: false, region_code: 'NCR', cluster_zone: 'MANILA_U_BELT', base_rate: 80.63, out_of_region_per_diem: 350, reg_min_staff: 6, reg_max_staff: 8, peak_min_staff: 8, peak_max_staff: 8, peak_days: ['Friday', 'Saturday', 'Sunday'], status: 'Active' },
+    { id: 5, name: 'Calle SM North', location_type: 'Mall', open_time: '10:00', close_time: '22:00', is_24_hours: false, region_code: 'NCR', cluster_zone: 'NORTH_MALL', base_rate: 80.63, out_of_region_per_diem: 350, reg_min_staff: 6, reg_max_staff: 10, peak_min_staff: 8, peak_max_staff: 12, peak_days: ['Friday', 'Saturday', 'Sunday'], status: 'Active' },
+    { id: 6, name: 'Calle Admin', location_type: 'HQ', open_time: '08:00', close_time: '17:00', is_24_hours: false, region_code: 'NCR', cluster_zone: 'HQ', base_rate: 95.00, out_of_region_per_diem: 350, reg_min_staff: 4, reg_max_staff: 8, peak_min_staff: 4, peak_max_staff: 8, peak_days: ['Friday'], status: 'Active' },
+    { id: 7, name: 'Calle Pastry', location_type: 'Commissary', open_time: '04:00', close_time: '20:00', is_24_hours: false, region_code: 'NCR', cluster_zone: 'COMMISSARY', base_rate: 80.63, out_of_region_per_diem: 350, reg_min_staff: 6, reg_max_staff: 10, peak_min_staff: 8, peak_max_staff: 12, peak_days: ['Friday', 'Saturday'], status: 'Active' },
+    { id: 8, name: 'Calle Tagaytay', location_type: '24_7', open_time: null, close_time: null, is_24_hours: true, region_code: 'IVA_CAVITE', cluster_zone: 'SOUTH_CAVITE', base_rate: 65.00, out_of_region_per_diem: 350, reg_min_staff: 20, reg_max_staff: 25, peak_min_staff: 30, peak_max_staff: 35, peak_days: ['Friday', 'Saturday', 'Sunday'], status: 'Active' },
+    { id: 9, name: 'Calle Montalban', location_type: 'Store', open_time: '10:00', close_time: '03:00', is_24_hours: false, region_code: 'IVA_RIZAL', cluster_zone: 'EAST_RIZAL', base_rate: 65.00, out_of_region_per_diem: 350, reg_min_staff: 6, reg_max_staff: 10, peak_min_staff: 8, peak_max_staff: 12, peak_days: ['Friday', 'Saturday', 'Sunday'], status: 'Active' },
+    { id: 10, name: 'Calle Baguio', location_type: '24_7', open_time: null, close_time: null, is_24_hours: true, region_code: 'CAR_BAGUIO', cluster_zone: 'NORTH_LUZON', base_rate: 58.75, out_of_region_per_diem: 450, reg_min_staff: 14, reg_max_staff: 20, peak_min_staff: 20, peak_max_staff: 26, peak_days: ['Friday', 'Saturday', 'Sunday'], status: 'Active' }
+  ];
+
+  const tpl = (
+    id: string, branch: string, shift_name: string, start_time: string, end_time: string,
+    day_mode: 'REGULAR' | 'PEAK' | 'LOW_TRAFFIC', critical_roles: Record<string, number>, buffer_roles: Record<string, number> = {}
+  ): BranchShiftTemplate => ({ id, branch, shift_name, start_time, end_time, day_mode, critical_roles, buffer_roles, is_active: true });
+
+  const branch_shift_templates: BranchShiftTemplate[] = [
+    tpl('t1', 'Calle Taft', 'Opening', '08:00', '17:00', 'REGULAR', { Manager: 1, Counter: 1, Barista: 1, Kitchen: 1 }),
+    tpl('t2', 'Calle Taft', 'Opening', '08:00', '17:00', 'PEAK', { Manager: 1, Counter: 1, Barista: 1, Kitchen: 1 }),
+    tpl('t3', 'Calle Taft', 'Mid-Morning', '10:00', '19:00', 'REGULAR', { Manager: 1, Kitchen: 1, Barista: 1 }),
+    tpl('t4', 'Calle Taft', 'Mid Shift', '12:00', '21:00', 'PEAK', { Barista: 1, Kitchen: 1 }),
+    tpl('t5', 'Calle Taft', 'Mid-Closing', '15:00', '00:00', 'REGULAR', { Barista: 1, Kitchen: 1, Housekeeper: 1 }),
+    tpl('t6', 'Calle Taft', 'Closing', '17:00', '02:00', 'REGULAR', { Manager: 1, Barista: 1, Kitchen: 1, Counter: 1 }, { Dining: 1 }),
+    tpl('tg1', 'Calle Tagaytay', 'Opening', '06:00', '15:00', 'REGULAR', { Manager: 1, Barista: 1, Kitchen: 1, Maintenance: 1 }, { Counter: 1 }),
+    tpl('tg2', 'Calle Tagaytay', 'Morning', '09:00', '18:00', 'REGULAR', { 'Floor Manager': 1, Kitchen: 1, Dining: 1 }, { Barista: 1 }),
+    tpl('tg3', 'Calle Tagaytay', 'Midshift', '12:00', '21:00', 'REGULAR', { Counter: 1, Barista: 1 }, { Dining: 1 }),
+    tpl('tg4', 'Calle Tagaytay', 'Afternoon', '15:00', '00:00', 'REGULAR', { Manager: 1, Kitchen: 1 }, { Dining: 1 }),
+    tpl('tg5', 'Calle Tagaytay', 'Evening', '18:00', '03:00', 'REGULAR', { 'Floor Manager': 1, Counter: 1, Barista: 1, Kitchen: 1 }),
+    tpl('tg6', 'Calle Tagaytay', 'Night', '21:00', '06:00', 'REGULAR', { Manager: 1, Counter: 1, Barista: 1, Kitchen: 1 }, { Dining: 1 }),
+    tpl('tg7', 'Calle Tagaytay', 'Overnight', '00:00', '09:00', 'REGULAR', { 'Floor Manager': 1 }),
+    tpl('tg8', 'Calle Tagaytay', 'Parking', '12:00', '21:00', 'PEAK', { 'Parking Attendant': 3 }),
+    tpl('d1', 'Calle Dapitan', 'Opening', '08:00', '17:00', 'REGULAR', { Manager: 1, Barista: 1, Kitchen: 1 }),
+    tpl('d2', 'Calle Dapitan', 'Mid Shift 1', '12:00', '21:00', 'REGULAR', { Counter: 1 }),
+    tpl('d3', 'Calle Dapitan', 'Mid Shift 2', '15:00', '00:00', 'REGULAR', {}, { Barista: 1 }),
+    tpl('d4', 'Calle Dapitan', 'Closing', '17:00', '02:00', 'REGULAR', { Counter: 1, Barista: 1, Kitchen: 1 }),
+    tpl('d5', 'Calle Dapitan', 'Opening', '08:00', '17:00', 'LOW_TRAFFIC', { Manager: 1, Barista: 1, Kitchen: 1 }),
+    tpl('d6', 'Calle Dapitan', 'Closing', '17:00', '02:00', 'LOW_TRAFFIC', { Counter: 1, Barista: 1, Kitchen: 1 }),
+    tpl('e1', 'Calle España', 'Opening', '08:00', '17:00', 'REGULAR', { Manager: 1, Barista: 1, Kitchen: 1 }),
+    tpl('e2', 'Calle España', 'Closing', '17:00', '02:00', 'REGULAR', { Manager: 1, Barista: 1, Kitchen: 1 }),
+    tpl('i1', 'Calle Intramuros', 'Opening', '08:00', '17:00', 'REGULAR', { Manager: 1, Barista: 1, Kitchen: 1 }),
+    tpl('s1', 'Calle SM North', 'Opening', '10:00', '19:00', 'REGULAR', { Manager: 1, Barista: 1, Kitchen: 1 }),
+    tpl('p1', 'Calle Pastry', 'Early Bake', '04:00', '13:00', 'REGULAR', { Manager: 1, Kitchen: 2 }),
+    tpl('m1', 'Calle Montalban', 'Opening', '10:00', '19:00', 'REGULAR', { Manager: 1, Barista: 1, Kitchen: 1 }),
+    tpl('b1', 'Calle Baguio', 'Opening', '06:00', '15:00', 'REGULAR', { Manager: 1, Barista: 1, Kitchen: 1 }),
+    tpl('a1', 'Calle Admin', 'HQ Standard', '08:00', '17:00', 'REGULAR', { HR: 1, Finance: 1 })
+  ];
+
+  // Demo password hash computed lazily via AuthService on login; '' triggers demo default "calle123"
+  const mkStaff = (over: Partial<Staff> & Pick<Staff, 'emp_id' | 'name' | 'role' | 'branch'>): Staff => ({
+    secondary_roles: [],
+    pay_type: 'Hourly',
+    rate: 80.63,
+    allowance: 0,
+    type: 'Regular',
+    availability: {},
+    pto_balance: 5,
+    manager_id: 'CC-001',
+    restriction: 'None',
+    hire_date: '2025-03-10',
+    password_hash: '',
+    reference_photo: null,
+    security_question: 'What is your favorite coffee origin or drink?',
+    security_answer_hash: '',
+    trusted_devices: ['DEMO-DEVICE-LOCAL'],
+    is_setup_complete: true,
+    is_locked: false,
+    strikes: 0,
+    hustle_badges: 0,
+    account_status: 'Active',
+    ...over,
+    name: enc(over.name)
+  });
+
+  const staff: Staff[] = [
+    mkStaff({ emp_id: 'CC-001', name: 'Don Gabriel', role: 'Admin', branch: 'Calle Admin', pay_type: 'Fixed', rate: 185, allowance: 500, hustle_badges: 4 }),
+    mkStaff({ emp_id: 'CC-002', name: 'Clarisse Santos', role: 'HR', branch: 'Calle Admin', pay_type: 'Fixed', rate: 120, allowance: 250, restriction: 'Sunday', hustle_badges: 2 }),
+    mkStaff({ emp_id: 'CC-003', name: 'Rafael Mendoza', role: 'Head Finance', branch: 'Calle Admin', pay_type: 'Fixed', rate: 145, allowance: 350, restriction: 'Sunday', hustle_badges: 3 }),
+    mkStaff({ emp_id: 'CC-004', name: 'Bianca Reyes', role: 'Logistics', branch: 'Calle Pastry', pay_type: 'Fixed', rate: 105, allowance: 200 }),
+    mkStaff({ emp_id: 'CC-005', name: 'Marco Villanueva', role: 'Manager', secondary_roles: ['Barista', 'Counter'], branch: 'Calle Taft', pay_type: 'Fixed', rate: 115, allowance: 200, restriction: 'Tuesday', hustle_badges: 5 }),
+    mkStaff({ emp_id: 'CC-006', name: 'Trisha Lim', role: 'Floor Manager', secondary_roles: ['Barista', 'Dining'], branch: 'Calle Tagaytay', pay_type: 'Fixed', rate: 92, allowance: 150, restriction: 'Wednesday' }),
+    mkStaff({ emp_id: 'CC-101', name: 'Paolo Cruz', role: 'Barista', secondary_roles: ['Counter', 'Dining'], branch: 'Calle Taft', rate: 84, hustle_badges: 6, restriction: 'Wednesday' }),
+    mkStaff({ emp_id: 'CC-102', name: 'Mikaela Tan', role: 'Kitchen', secondary_roles: ['Barista'], branch: 'Calle Taft', rate: 82, hustle_badges: 2, restriction: 'Thursday' }),
+    mkStaff({ emp_id: 'CC-103', name: 'Jared Aquino', role: 'Dining', secondary_roles: ['Barista', 'Counter'], branch: 'Calle Taft', rate: 80.63, type: 'Part-Time', availability: { Monday: ['12:00-22:00'], Wednesday: ['12:00-22:00'], Friday: ['12:00-02:00'], Saturday: ['08:00-02:00'] }, restriction: 'Sunday' }),
+    mkStaff({ emp_id: 'CC-104', name: 'Hanna Bautista', role: 'Counter', secondary_roles: ['Barista'], branch: 'Calle España', rate: 80.63, restriction: 'Monday' }),
+    mkStaff({ emp_id: 'CC-105', name: 'Nico Flores', role: 'Barista', secondary_roles: ['Counter'], branch: 'Calle Dapitan', rate: 80.63, strikes: 2, restriction: 'Friday' }),
+    mkStaff({ emp_id: 'CC-106', name: 'Bea Navarro', role: 'Barista', secondary_roles: ['Dining'], branch: 'Calle Tagaytay', rate: 65, restriction: 'Tuesday' }),
+    mkStaff({ emp_id: 'CC-107', name: 'Kevin Garcia', role: 'Barista', secondary_roles: ['Kitchen'], branch: 'Calle Baguio', rate: 58.75, strikes: 3, account_status: 'Suspended', restriction: 'Thursday' }),
+    mkStaff({ emp_id: 'CC-108', name: 'Lara Ramos', role: 'Barista', secondary_roles: ['Counter'], branch: 'Calle Montalban', rate: 65, is_setup_complete: false, restriction: 'Sunday' }),
+    mkStaff({ emp_id: 'CC-109', name: 'Enzo Dizon', role: 'Supervisor', secondary_roles: ['Maintenance'], branch: 'Calle Admin', pay_type: 'Fixed', rate: 112, allowance: 250 })
+  ];
+
+  const shifts: Shift[] = [
+    { id: 'SHF-1', emp_id: 'CC-005', barista: enc('Marco Villanueva'), branch: 'Calle Taft', date: today, start_time: '08:00', end_time: '17:00', role: 'Manager', is_standby: false },
+    { id: 'SHF-2', emp_id: 'CC-101', barista: enc('Paolo Cruz'), branch: 'Calle Taft', date: today, start_time: '08:00', end_time: '17:00', role: 'Barista', is_standby: false },
+    { id: 'SHF-3', emp_id: 'CC-102', barista: enc('Mikaela Tan'), branch: 'Calle Taft', date: today, start_time: '08:00', end_time: '17:00', role: 'Kitchen', is_standby: false },
+    { id: 'SHF-4', emp_id: 'CC-103', barista: enc('Jared Aquino'), branch: 'Calle Taft', date: today, start_time: '15:00', end_time: '00:00', role: 'Dining', is_standby: false },
+    { id: 'SHF-5', emp_id: 'CC-104', barista: enc('Hanna Bautista'), branch: 'Calle España', date: today, start_time: '08:00', end_time: '17:00', role: 'Counter', is_standby: true },
+    { id: 'SHF-6', emp_id: 'CC-006', barista: enc('Trisha Lim'), branch: 'Calle Tagaytay', date: today, start_time: '09:00', end_time: '18:00', role: 'Floor Manager', is_standby: false },
+    { id: 'SHF-7', emp_id: 'CC-106', barista: enc('Bea Navarro'), branch: 'Calle Tagaytay', date: today, start_time: '09:00', end_time: '18:00', role: 'Barista', is_standby: false }
+  ];
+
+  const shift_logs: ShiftLog[] = [
+    { id: 'LOG-1', emp_id: 'CC-005', employee_name: enc('Marco Villanueva'), branch: 'Calle Taft', date: today, time_in: '07:54', time_in_photo: null, punched_in_branch: 'Calle Taft', break_start: '12:00', break_end: '13:00', time_out: null, time_out_photo: null, punched_out_branch: null, gps_data: '14.5648, 120.9932', early_out_reason: null, hr_note: 'Valid', is_invalidated: false },
+    { id: 'LOG-2', emp_id: 'CC-101', employee_name: enc('Paolo Cruz'), branch: 'Calle Taft', date: today, time_in: '08:02', time_in_photo: null, punched_in_branch: 'Calle Taft', break_start: null, break_end: null, time_out: null, time_out_photo: null, punched_out_branch: null, gps_data: '14.5648, 120.9932', early_out_reason: null, hr_note: 'Valid', is_invalidated: false },
+    { id: 'LOG-3', emp_id: 'CC-106', employee_name: enc('Bea Navarro'), branch: 'Calle Tagaytay', date: today, time_in: '09:00', time_in_photo: null, punched_in_branch: 'Calle Taft', break_start: null, break_end: null, time_out: null, time_out_photo: null, punched_out_branch: null, gps_data: '14.5648, 120.9932', early_out_reason: null, hr_note: 'Cross-Region Deployed (NCR Top-Up)', is_invalidated: false }
+  ];
+
+  const timesheets: Timesheet[] = [
+    { id: 'TS-1', emp_id: 'CC-101', employee_name: enc('Paolo Cruz'), role: 'Barista', worked_branch: 'Calle Taft', date: '2026-12-19', time_in: '08:00', time_out: '17:00', reg_hrs: 8, ot_hrs: 0, base_rate: 84, allowance: 50, deployment_allowance: 0, nd_pay: 0, late_deduct: 0, undertime_deduct: 0, gross_pay: 722, sss_deduct: 32.49, phic_deduct: 18.05, hdmf_deduct: 5, net_pay: 666.46, note: 'Regular Shift', early_out_reason: null, ot_approved: false, is_paid: false },
+    { id: 'TS-2', emp_id: 'CC-106', employee_name: enc('Bea Navarro'), role: 'Barista', worked_branch: 'Calle Taft', date: '2026-12-19', time_in: '15:00', time_out: '00:00', reg_hrs: 8, ot_hrs: 0, base_rate: 80.63, allowance: 0, deployment_allowance: 350, nd_pay: 16.13, late_deduct: 0, undertime_deduct: 0, gross_pay: 1011.17, sss_deduct: 29.75, phic_deduct: 16.53, hdmf_deduct: 5, net_pay: 959.89, note: 'Cross-Region Deployment (NCR Top-Up + Per Diem)', early_out_reason: null, ot_approved: false, is_paid: false },
+    { id: 'TS-3', emp_id: 'CC-005', employee_name: enc('Marco Villanueva'), role: 'Manager', worked_branch: 'Calle Tagaytay', date: '2026-12-18', time_in: '09:00', time_out: '18:00', reg_hrs: 8, ot_hrs: 1, base_rate: 115, allowance: 200, deployment_allowance: 350, nd_pay: 0, late_deduct: 0, undertime_deduct: 0, gross_pay: 1613.75, sss_deduct: 56.87, phic_deduct: 31.59, hdmf_deduct: 5, net_pay: 1520.29, note: 'DOLE Home Rate Protected + Cavite Per Diem', early_out_reason: null, ot_approved: true, is_paid: true },
+    { id: 'TS-4', emp_id: 'CC-102', employee_name: enc('Mikaela Tan'), role: 'Kitchen', worked_branch: 'Calle Taft', date: '2026-12-19', time_in: '17:00', time_out: '02:00', reg_hrs: 8, ot_hrs: 0, base_rate: 82, allowance: 0, deployment_allowance: 0, nd_pay: 32.8, late_deduct: 0, undertime_deduct: 0, gross_pay: 688.8, sss_deduct: 31.0, phic_deduct: 17.22, hdmf_deduct: 5, net_pay: 635.58, note: 'Regular Shift (Night Diff)', early_out_reason: null, ot_approved: false, is_paid: false }
+  ];
+
+  const hr_approvals: ApprovalRecord[] = [
+    { id: 'APR-101', action_type: 'OT_APPROVE', target_info: 'CC-101 Paolo Cruz (+1.5h OT @ Calle Taft)', payload: { timesheet_id: 'TS-1', ot_hrs: 1.5 }, requested_by: 'CC-005', requested_by_name: 'Marco Villanueva', approved_by: ['CC-002'], status: 'Pending', created_at: today },
+    { id: 'APR-102', action_type: 'PAYROLL_CUTOFF', target_info: 'Dec 16–31 Payroll Cutoff (All 10 Branches)', payload: { period: '2026-12-16 to 2026-12-31' }, requested_by: 'CC-003', requested_by_name: 'Rafael Mendoza', approved_by: ['CC-003'], status: 'Pending', created_at: today },
+    { id: 'APR-103', action_type: 'PUBLISH_SCHEDULE', target_info: 'Calle Taft Week 52 Schedule (Requires 3 signatures)', payload: { branch: 'Calle Taft', week: '2026-W52' }, requested_by: 'CC-005', requested_by_name: 'Marco Villanueva', approved_by: ['CC-005', 'CC-002'], status: 'Pending', created_at: today },
+    { id: 'APR-104', action_type: 'SECURITY_UNLOCK', target_info: 'Unlock CC-108 Lara Ramos (device mismatch)', payload: { emp_id: 'CC-108' }, requested_by: 'CC-002', requested_by_name: 'Clarisse Santos', approved_by: [], status: 'Pending', created_at: today }
+  ];
+
+  const holidays: Holiday[] = [
+    { id: 'H1', date: '2026-12-25', name: 'Christmas Day', type: 'Regular' },
+    { id: 'H2', date: '2026-12-30', name: 'Rizal Day', type: 'Regular' },
+    { id: 'H3', date: '2026-12-31', name: 'Last Day of the Year', type: 'Special' }
+  ];
+
+  const leaves: LeaveRequest[] = [
+    { id: 'LV-1', emp_id: 'CC-105', type: 'Sick', start_date: today, end_date: today, duration: 'Full', reason: 'Fever and migraine', status: 'Pending Med Cert', hr_note: 'Awaiting medical certificate upload', is_paid: false, med_cert_url: null, created_at: today },
+    { id: 'LV-2', emp_id: 'CC-002', type: 'Flexi-Shift', start_date: '2026-12-29', end_date: '2026-12-29', duration: 'Full', reason: 'Year-end HR reconciliation WFH', status: 'Pending', hr_note: null, is_paid: true, med_cert_url: null, created_at: today }
+  ];
+
+  const sales_data: SalesRecord[] = [
+    { id: 'S1', date: '2026-12-18', branch: 'Calle Taft', product_name: 'Spanish Latte', category: 'Espresso', qty_sold: 142, revenue: 24140 },
+    { id: 'S2', date: '2026-12-18', branch: 'Calle Tagaytay', product_name: 'Don Gabriel Signature', category: 'Signature', qty_sold: 238, revenue: 46410 },
+    { id: 'S3', date: '2026-12-18', branch: 'Calle Baguio', product_name: 'Hot Caramel Macchiato', category: 'Espresso', qty_sold: 185, revenue: 31450 },
+    { id: 'S4', date: '2026-12-19', branch: 'Calle Dapitan', product_name: 'Iced Americano', category: 'Espresso', qty_sold: 96, revenue: 12480 },
+    { id: 'S5', date: '2026-12-19', branch: 'Calle España', product_name: 'Matcha Oat Latte', category: 'Non-Coffee', qty_sold: 118, revenue: 21830 },
+    { id: 'S6', date: '2026-12-19', branch: 'Calle SM North', product_name: 'Burnt Basque Cheesecake', category: 'Pastry', qty_sold: 74, revenue: 16280 },
+    { id: 'S7', date: '2026-12-19', branch: 'Calle Montalban', product_name: 'Sea Salt Cold Brew', category: 'Cold Brew', qty_sold: 109, revenue: 19075 }
+  ];
+
+  const grievances: Grievance[] = [
+    { id: 'GR-1', encrypted_emp_id: crypto.doubleEncryptId('CC-101'), alias: 'Silent Falcon', category: 'Workload', message: 'Peak Friday closing rush at Taft could use one extra dining support after 19:00.', branch: 'Calle Taft', status: 'Unread', created_at: today }
+  ];
+
+  const memos: Memo[] = [
+    { id: 'MEM-1', emp_id: 'CC-101', type: 'Shift Coverage', message: 'Thank you for covering the extra espresso rush at Calle Taft. +1 Hustle Badge awarded!', issued_by: 'Marco Villanueva', status: 'Unread', created_at: today },
+    { id: 'MEM-2', emp_id: 'CC-105', type: 'Verbal Warning', message: 'Reminder: Please upload your Medical Certificate within 48 hours for your Sick Leave.', issued_by: 'Clarisse Santos', status: 'Unread', created_at: today }
+  ];
+
+  const supply_requests: SupplyRequest[] = [
+    { id: 'SUP-1', item: 'Don Gabriel Espresso Beans (1kg)', qty: 20, unit: 'bags', reason: 'Weekend peak projection', requested_by: 'Marco Villanueva', branch: 'Calle Taft', req_type: 'Beans', status: 'Pending', assigned_driver: null, verified_qty: null, verification_note: null, verified_by: null, created_at: today },
+    { id: 'SUP-2', item: 'Croissant Dough Trays', qty: 14, unit: 'trays', reason: 'Morning bake replenishment', requested_by: 'Trisha Lim', branch: 'Calle Tagaytay', req_type: 'Pastry', status: 'In Transit', assigned_driver: 'Rodel (Van #2)', verified_qty: null, verification_note: null, verified_by: null, created_at: today }
+  ];
+
+  const deliveries: Delivery[] = [
+    { id: 'DEL-1', item: 'Barista Oat Milk (1L)', qty: 48, unit: 'cartons', cost: 7680, logged_by: 'Bianca Reyes', branch: 'Calle Taft', receipt_photo: null, created_at: today }
+  ];
+
+  const job_orders: JobOrder[] = [
+    { id: 'JO-1', branch: 'Calle Tagaytay', reported_by: 'Trisha Lim', issue_type: 'Espresso Machine', description: 'Grouphead 2 steam pressure dips during peak pulls.', priority: 'High', before_photo_url: null, status: 'In Progress', assigned_tech: 'Enzo Dizon', update_logs: [{ at: today, by: 'Enzo Dizon', note: 'Gasket kit ordered; testing valve tonight.' }], supervisor_note: null, created_at: today },
+    { id: 'JO-2', branch: 'Calle Dapitan', reported_by: 'Nico Flores', issue_type: 'AC / Cooling', description: 'Rear dining split-type dripping near outlet.', priority: 'Medium', before_photo_url: null, status: 'Pending', assigned_tech: null, update_logs: [], supervisor_note: null, created_at: today }
+  ];
+
+  const recipes: Recipe[] = [
+    {
+      id: 'REC-1',
+      name: 'Spanish Latte',
+      category: 'SIGNATURE ESPRESSO',
+      ingredients: '• 18g Don Gabriel House Blend (Fine)\n• 38g Double Espresso Yield\n• 30g Sweetened Condensed Milk\n• 140ml Whole Barista Milk (cold)\n• 160g Crystal Ice\n• Pinch of Ceylon Cinnamon (optional)',
+      instructions: '1. Add 30g sweetened condensed milk directly to chilled serving glass.\n2. Pull 38g double shot espresso over 27–29s directly onto condensed milk and swirl to emulsify.\n3. Pack glass with 160g clear cube ice.\n4. Slowly pour 140ml cold barista milk down the side for clean crema marbling.\n5. Present with strawless sip lid and tasting card.',
+      photo_b64: null,
+      created_at: today
+    },
+    {
+      id: 'REC-2',
+      name: 'Sea Salt Cold Brew',
+      category: 'SLOW-STEEP RESERVE',
+      ingredients: '• 180ml 18-hour Single-Origin Cold Brew\n• 15ml Muscovado Simple Syrup\n• 45ml Heavy Cream + Milk Foam\n• 1.2g Flaked Sea Salt\n• 140g Crystal Ice',
+      instructions: '1. Stir muscovado syrup into chilled cold brew concentrate.\n2. Fill highball glass with ice and pour sweetened brew to 1.5cm below rim.\n3. Whip cream, milk, and flaked sea salt for 12s to velvety microfoam.\n4. Float salted cream gently over the back of a bar spoon.\n5. Serve immediately — advise guests to sip without mixing first.',
+      photo_b64: null,
+      created_at: today
+    }
+  ];
+
+  return {
+    locations, branch_shift_templates, staff, shifts, shift_logs, timesheets,
+    hr_approvals, holidays, leaves, sales_data, grievances, memos,
+    supply_requests, deliveries, job_orders, recipes
+  };
+}
