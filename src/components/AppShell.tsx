@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Coffee, LogOut, Menu, ShieldAlert, X } from 'lucide-react';
+import { LogOut, Menu, ShieldAlert, X } from 'lucide-react';
 import type { SessionUser } from '../context/AuthContext';
 import { ENV } from '../config/env';
+import { CalleCafeLogo } from './CalleCafeLogo';
 
 export interface NavItem {
   id: string;
@@ -42,13 +43,11 @@ export const AppShell: React.FC<AppShellProps> = ({
       <div className="pointer-events-none absolute inset-x-0 top-0 h-44 bg-gradient-to-b from-caramel/20 via-caramel/5 to-transparent" />
 
       <div className="relative p-5 pb-4">
-        <div className="flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-caramel/20 border border-caramel/40 text-caramel">
-            <Coffee className="h-5 w-5" />
-          </div>
-          <div>
-            <p className="font-heading text-lg font-black leading-none text-latte">Calle Cafe</p>
-            <p className="mt-1 text-[10px] font-semibold tracking-[0.26em] text-caramel">BY DON GABRIEL</p>
+        <div className="flex items-center gap-2.5">
+          <CalleCafeLogo variant="mark" tone="light" />
+          <div className="min-w-0">
+            <p className="font-heading text-lg font-black leading-none text-latte whitespace-nowrap">Calle Cafe</p>
+            <p className="mt-1 text-[10px] font-semibold tracking-[0.22em] text-caramel whitespace-nowrap">BY DON GABRIEL</p>
           </div>
         </div>
 

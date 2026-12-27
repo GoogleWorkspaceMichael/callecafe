@@ -22,6 +22,11 @@ BEGIN
   END IF;
 END $$;
 
+ALTER TABLE locations
+  ADD COLUMN IF NOT EXISTS latitude DOUBLE PRECISION,
+  ADD COLUMN IF NOT EXISTS longitude DOUBLE PRECISION,
+  ADD COLUMN IF NOT EXISTS geofence_radius_m INT DEFAULT 20;
+
 -- Move sensitive fields out of client-readable staff rows (lock with zero client policies)
 CREATE TABLE IF NOT EXISTS staff_secrets (
   emp_id TEXT PRIMARY KEY REFERENCES staff(emp_id) ON DELETE CASCADE,
@@ -132,14 +137,72 @@ BEGIN
 END $$;
 
 -- staff_secrets: intentionally NO policies for anon or authenticated (service_role / RPC only)
+REVOKE ALL ON TABLE public.staff_secrets FROM PUBLIC, anon, authenticated;
+
+GRANT USAGE ON SCHEMA public TO authenticated, service_role;
+
+-- Service role (server.ts / Edge Functions): full access on all core tables + staff_secrets
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+  public.locations,
+  public.branch_shift_templates,
+  public.staff,
+  public.staff_secrets,
+  public.shifts,
+  public.shift_logs,
+  public.timesheets,
+  public.hr_approvals,
+  public.holidays,
+  public.leaves,
+  public.sales_data,
+  public.grievances,
+  public.memos,
+  public.supply_requests,
+  public.deliveries,
+  public.job_orders,
+  public.recipes
+TO service_role;
+
+-- Authenticated clients: table privileges are enforced by the role-scoped RLS policies below
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+  public.locations,
+  public.branch_shift_templates,
+  public.staff,
+  public.shifts,
+  public.shift_logs,
+  public.timesheets,
+  public.holidays,
+  public.leaves,
+  public.sales_data,
+  public.memos,
+  public.supply_requests,
+  public.deliveries,
+  public.job_orders,
+  public.recipes
+TO authenticated;
+
+-- hr_approvals updates/rejections happen only via co_sign_approval() / reject_approval() RPCs
+GRANT SELECT, INSERT ON TABLE public.hr_approvals TO authenticated;
+-- grievances allow authenticated insert and HR/Admin select/update (no client deletes)
+GRANT SELECT, INSERT, UPDATE ON TABLE public.grievances TO authenticated;
+
+GRANT SELECT ON TABLE public.staff_directory TO authenticated, service_role;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO authenticated, service_role;
+
+DROP POLICY IF EXISTS staff_secrets_service_role_all ON public.staff_secrets;
+CREATE POLICY staff_secrets_service_role_all
+  ON public.staff_secrets
+  FOR ALL
+  TO service_role
+  USING (TRUE)
+  WITH CHECK (TRUE);
 
 -- Reference tables: authenticated read; Admin/HR write
 CREATE POLICY locations_read_auth ON locations
   FOR SELECT TO authenticated USING (TRUE);
 CREATE POLICY locations_admin_write ON locations
   FOR ALL TO authenticated
-  USING (public.current_staff_role() = 'Admin')
-  WITH CHECK (public.current_staff_role() = 'Admin');
+  USING (public.current_staff_role() IN ('Admin', 'HR', 'Finance', 'Head Finance', 'Manager', 'Floor Manager', 'Supervisor'))
+  WITH CHECK (public.current_staff_role() IN ('Admin', 'HR', 'Finance', 'Head Finance', 'Manager', 'Floor Manager', 'Supervisor'));
 
 CREATE POLICY templates_read_auth ON branch_shift_templates
   FOR SELECT TO authenticated USING (TRUE);
@@ -173,13 +236,13 @@ CREATE POLICY shifts_read_scoped ON shifts
   FOR SELECT TO authenticated
   USING (
     emp_id = public.current_staff_emp_id()
-    OR public.current_staff_role() IN ('Admin', 'HR', 'Supervisor')
+    OR public.current_staff_role() IN ('Admin', 'HR', 'Finance', 'Head Finance', 'Supervisor')
     OR (public.current_staff_role() IN ('Manager', 'Floor Manager') AND branch = public.current_staff_branch())
   );
 CREATE POLICY shifts_write_mgr ON shifts
   FOR ALL TO authenticated
-  USING (public.current_staff_role() IN ('Admin', 'HR', 'Manager', 'Supervisor'))
-  WITH CHECK (public.current_staff_role() IN ('Admin', 'HR', 'Manager', 'Supervisor'));
+  USING (public.current_staff_role() IN ('Admin', 'HR', 'Finance', 'Head Finance', 'Manager', 'Floor Manager', 'Supervisor'))
+  WITH CHECK (public.current_staff_role() IN ('Admin', 'HR', 'Finance', 'Head Finance', 'Manager', 'Floor Manager', 'Supervisor'));
 
 -- shift_logs: self read/insert; managers/HR/Finance read
 CREATE POLICY shift_logs_read_scoped ON shift_logs
@@ -467,3 +530,47 @@ CREATE POLICY vphotos_select_scoped ON storage.objects
       OR public.current_staff_role() IN ('Admin', 'HR', 'Manager', 'Floor Manager', 'Supervisor')
     )
   );
+
+-- ============================================================================
+-- 7. APP LOGIN & DEVICE MONITORING TABLE (IMMUTABLE AUDIT TRAIL)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS public.login_events (
+  id TEXT PRIMARY KEY,
+  emp_id TEXT REFERENCES public.staff(emp_id) ON DELETE CASCADE,
+  employee_name TEXT NOT NULL,
+  role TEXT NOT NULL,
+  branch TEXT NOT NULL,
+  event_type TEXT NOT NULL CHECK (event_type IN ('LOGIN', 'LOGOUT')),
+  device_label TEXT NOT NULL,
+  device_id TEXT NOT NULL,
+  user_agent TEXT,
+  event_date DATE NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_login_events_date_branch ON public.login_events (event_date DESC, branch);
+CREATE INDEX IF NOT EXISTS idx_login_events_emp_created ON public.login_events (emp_id, created_at DESC);
+
+ALTER TABLE public.login_events ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON TABLE public.login_events FROM PUBLIC, anon;
+GRANT SELECT, INSERT ON TABLE public.login_events TO authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.login_events TO service_role;
+
+DROP POLICY IF EXISTS login_events_insert_self ON public.login_events;
+DROP POLICY IF EXISTS login_events_read_scoped ON public.login_events;
+
+-- Authenticated users may only log their own LOGIN / LOGOUT event (cannot spoof others)
+CREATE POLICY login_events_insert_self ON public.login_events
+  FOR INSERT TO authenticated
+  WITH CHECK (emp_id = public.current_staff_emp_id());
+
+-- Admin/HR/Finance/Head Finance/Supervisor read all branches; Managers read their branch; staff read own
+CREATE POLICY login_events_read_scoped ON public.login_events
+  FOR SELECT TO authenticated
+  USING (
+    emp_id = public.current_staff_emp_id()
+    OR public.current_staff_role() IN ('Admin', 'HR', 'Finance', 'Head Finance', 'Supervisor')
+    OR (public.current_staff_role() IN ('Manager', 'Floor Manager') AND branch = public.current_staff_branch())
+  );
+

@@ -2,14 +2,21 @@ import React, { useEffect, useState } from 'react';
 import { PackageCheck, Truck, Wrench } from 'lucide-react';
 import { repos } from '../../di/container';
 import type { JobOrder, SupplyRequest } from '../../types/database.types';
+import { TableAccessBanner, extractLoadErrorMessage } from '../../components/TableAccessBanner';
 
 export const LogisticsView: React.FC = () => {
   const [supplies, setSupplies] = useState<SupplyRequest[]>([]);
   const [jobs, setJobs] = useState<JobOrder[]>([]);
+  const [loadErrors, setLoadErrors] = useState<string[]>([]);
 
   const load = async () => {
-    const [sp, jo] = await Promise.all([repos.supplies.list(), repos.jobOrders.list()]);
-    setSupplies(sp); setJobs(jo);
+    const [spRes, joRes] = await Promise.allSettled([repos.supplies.list(), repos.jobOrders.list()]);
+    const errors: string[] = [];
+    if (spRes.status === 'fulfilled') setSupplies(spRes.value);
+    else errors.push(extractLoadErrorMessage('supply_requests', spRes.reason));
+    if (joRes.status === 'fulfilled') setJobs(joRes.value);
+    else errors.push(extractLoadErrorMessage('job_orders', joRes.reason));
+    setLoadErrors(errors);
   };
 
   useEffect(() => { load(); }, []);
@@ -25,7 +32,9 @@ export const LogisticsView: React.FC = () => {
   };
 
   return (
-    <div className="grid gap-6 lg:grid-cols-2">
+    <div className="space-y-5">
+      <TableAccessBanner errors={loadErrors} onRetry={load} />
+      <div className="grid gap-6 lg:grid-cols-2">
       <section className="coffee-card p-6">
         <h2 className="font-heading text-lg font-bold mb-4 flex items-center gap-2"><Truck className="h-5 w-5 text-caramel" /> Supply Chain Requests</h2>
         <div className="space-y-3">
@@ -66,6 +75,7 @@ export const LogisticsView: React.FC = () => {
           ))}
         </div>
       </section>
+      </div>
     </div>
   );
 };

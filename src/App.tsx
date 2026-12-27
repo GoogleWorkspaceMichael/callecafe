@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Banknote, BookOpen, CalendarClock, LayoutDashboard, ShieldCheck, Tablet, Truck, Users } from 'lucide-react';
+import { Activity, Banknote, BookOpen, CalendarClock, LayoutDashboard, ShieldCheck, Tablet, Truck, Users } from 'lucide-react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { AppShell, type NavItem } from './components/AppShell';
 import { AuthScreen } from './features/auth/AuthScreen';
@@ -11,6 +11,8 @@ import { ManagerCommandView } from './features/manager/ManagerCommandView';
 import { LogisticsView } from './features/logistics/LogisticsView';
 import { ApprovalsView } from './features/approvals/ApprovalsView';
 import { RecipesView } from './features/recipes/RecipesView';
+import { ActivityMonitorView } from './features/monitor/ActivityMonitorView';
+import { canManageAndLaunchKiosk } from './config/constants';
 
 const ALL_NAV: Record<string, NavItem> = {
   portal: { id: 'portal', label: 'Staff Portal', icon: LayoutDashboard },
@@ -20,6 +22,7 @@ const ALL_NAV: Record<string, NavItem> = {
   logistics: { id: 'logistics', label: 'Logistics ERP', icon: Truck },
   approvals: { id: 'approvals', label: 'Approvals', icon: ShieldCheck },
   recipes: { id: 'recipes', label: 'Recipe Book', icon: BookOpen },
+  monitor: { id: 'monitor', label: 'Activity Monitor', icon: Activity },
   kiosk: { id: 'kiosk', label: 'Store Kiosk', icon: Tablet }
 };
 
@@ -28,6 +31,7 @@ const PAGE_META: Record<string, { title: string; subtitle: string }> = {
   manager: { title: 'Manager Command Center', subtitle: 'Dynamic gatekeepers, shift blueprints, auto-scheduling & 4-tier self-healing.' },
   hr: { title: 'HR Hub', subtitle: 'Encrypted workforce directory, onboarding, strikes & safe space reports.' },
   finance: { title: 'Finance & Payroll Hub', subtitle: 'True cost-center P&L by worked branch, DOLE wage protection & cutoffs.' },
+  monitor: { title: 'Activity Monitor', subtitle: 'Separate device login sessions and branch shift punch & break tracking.' },
   logistics: { title: 'Supply Chain & Maintenance ERP', subtitle: 'Store replenishment requests, deliveries & technician job orders.' },
   approvals: { title: 'Global Approvals Inbox', subtitle: 'Multi-authorization matrix requiring unique Sub-Admin signatures.' },
   recipes: { title: 'Recipe Book', subtitle: 'Confidential Calle Cafe beverage standards & watermarked PDF export.' }
@@ -41,19 +45,30 @@ const MainRouter: React.FC = () => {
   const navItems = useMemo<NavItem[]>(() => {
     if (!user) return [];
     if (['Admin'].includes(user.role)) return Object.values(ALL_NAV);
-    if (['HR'].includes(user.role)) return [ALL_NAV.portal, ALL_NAV.hr, ALL_NAV.approvals, ALL_NAV.manager, ALL_NAV.recipes, ALL_NAV.kiosk];
-    if (['Finance', 'Head Finance'].includes(user.role)) return [ALL_NAV.portal, ALL_NAV.finance, ALL_NAV.approvals, ALL_NAV.recipes];
-    if (['Manager', 'Floor Manager', 'Supervisor'].includes(user.role)) return [ALL_NAV.portal, ALL_NAV.manager, ALL_NAV.approvals, ALL_NAV.logistics, ALL_NAV.recipes, ALL_NAV.kiosk];
+    if (['HR'].includes(user.role)) return [ALL_NAV.portal, ALL_NAV.hr, ALL_NAV.monitor, ALL_NAV.approvals, ALL_NAV.manager, ALL_NAV.recipes, ALL_NAV.kiosk];
+    if (['Finance', 'Head Finance'].includes(user.role)) return [ALL_NAV.portal, ALL_NAV.finance, ALL_NAV.monitor, ALL_NAV.manager, ALL_NAV.approvals, ALL_NAV.recipes, ALL_NAV.kiosk];
+    if (['Manager', 'Floor Manager', 'Supervisor'].includes(user.role)) return [ALL_NAV.portal, ALL_NAV.manager, ALL_NAV.monitor, ALL_NAV.approvals, ALL_NAV.logistics, ALL_NAV.recipes, ALL_NAV.kiosk];
     if (['Logistics'].includes(user.role)) return [ALL_NAV.portal, ALL_NAV.logistics, ALL_NAV.recipes];
     return [ALL_NAV.portal, ALL_NAV.recipes];
   }, [user]);
 
-  if (kioskMode) return <KioskView onExit={() => setKioskMode(false)} />;
-  if (!user) return <AuthScreen onOpenKiosk={() => setKioskMode(true)} />;
+  const canAccessKiosk = Boolean(user && canManageAndLaunchKiosk(user.role));
+
+  if (!user) return <AuthScreen />;
+  if (kioskMode && canAccessKiosk) return <KioskView onExit={() => setKioskMode(false)} />;
 
   const handleSelect = (id: string) => {
-    if (id === 'kiosk') setKioskMode(true);
-    else setActiveView(id);
+    if (id === 'kiosk') {
+      if (canAccessKiosk) setKioskMode(true);
+    } else {
+      setActiveView(id);
+    }
+  };
+
+  const handleLogout = () => {
+    setKioskMode(false);
+    setActiveView('portal');
+    void logout();
   };
 
   const meta = PAGE_META[activeView] ?? PAGE_META.portal;
@@ -64,15 +79,16 @@ const MainRouter: React.FC = () => {
       navItems={navItems}
       activeView={activeView}
       onSelectView={handleSelect}
-      onLogout={logout}
+      onLogout={handleLogout}
       disciplinaryBanner={isDisciplinaryBannerVisible}
       pageTitle={meta.title}
       pageSubtitle={meta.subtitle}
     >
       {activeView === 'portal' && <StaffPortalView />}
       {activeView === 'manager' && <ManagerCommandView />}
-      {activeView === 'hr' && <HrHubView />}
-      {activeView === 'finance' && <FinanceHubView />}
+      {activeView === 'hr' && <HrHubView onOpenMonitor={() => setActiveView('monitor')} />}
+      {activeView === 'finance' && <FinanceHubView onOpenMonitor={() => setActiveView('monitor')} />}
+      {activeView === 'monitor' && canAccessKiosk && <ActivityMonitorView />}
       {activeView === 'logistics' && <LogisticsView />}
       {activeView === 'approvals' && <ApprovalsView />}
       {activeView === 'recipes' && <RecipesView />}

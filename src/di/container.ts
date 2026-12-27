@@ -22,7 +22,7 @@ import { ApprovalExecutorRegistry } from '../domain/approvals/ApprovalExecutorRe
 import type { IDataReader, IDataWriter } from '../core/interfaces/IDataIO';
 import type {
   ApprovalRecord, BranchShiftTemplate, Delivery, Grievance, Holiday, JobOrder,
-  LeaveRequest, Location, Memo, Recipe, SalesRecord, Shift, ShiftLog, Staff,
+  LeaveRequest, Location, LoginEvent, Memo, Recipe, SalesRecord, Shift, ShiftLog, Staff,
   SupplyRequest, Timesheet
 } from '../types/database.types';
 
@@ -72,7 +72,8 @@ export const repos = {
   supplies: new DataRepository<SupplyRequest>('supply_requests', primaryReader, dualWriter),
   deliveries: new DataRepository<Delivery>('deliveries', primaryReader, dualWriter),
   jobOrders: new DataRepository<JobOrder>('job_orders', primaryReader, dualWriter),
-  recipes: new DataRepository<Recipe>('recipes', primaryReader, dualWriter)
+  recipes: new DataRepository<Recipe>('recipes', primaryReader, dualWriter),
+  loginEvents: new DataRepository<LoginEvent>('login_events', primaryReader, dualWriter)
 };
 
 export const regionalWageResolver = new RegionalWageResolver();

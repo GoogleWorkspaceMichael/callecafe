@@ -16,6 +16,9 @@ CREATE TABLE IF NOT EXISTS locations (
     peak_min_staff INT DEFAULT 8,
     peak_max_staff INT DEFAULT 17,
     peak_days JSONB DEFAULT '["Friday","Saturday","Sunday"]'::jsonb,
+    latitude DOUBLE PRECISION,
+    longitude DOUBLE PRECISION,
+    geofence_radius_m INT DEFAULT 20,
     status TEXT DEFAULT 'Active'
 );
 
@@ -250,9 +253,27 @@ CREATE TABLE IF NOT EXISTS recipes (
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- Default-deny for the 16 core tables plus staff_secrets.
+CREATE TABLE IF NOT EXISTS login_events (
+    id TEXT PRIMARY KEY,
+    emp_id TEXT REFERENCES staff(emp_id) ON DELETE CASCADE,
+    employee_name TEXT NOT NULL,
+    role TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    event_type TEXT NOT NULL CHECK (event_type IN ('LOGIN', 'LOGOUT')),
+    device_label TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    user_agent TEXT,
+    event_date DATE NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_login_events_date_branch ON login_events (event_date DESC, branch);
+CREATE INDEX IF NOT EXISTS idx_login_events_emp_created ON login_events (emp_id, created_at DESC);
+
+-- Default-deny for the core tables plus staff_secrets.
 -- Role policies, co_sign_approval / reject_approval, and the private photo bucket
 -- are in security_hardening.sql. Run that file next. No QR login in this pass.
+ALTER TABLE login_events            ENABLE ROW LEVEL SECURITY;
 ALTER TABLE locations               ENABLE ROW LEVEL SECURITY;
 ALTER TABLE branch_shift_templates  ENABLE ROW LEVEL SECURITY;
 ALTER TABLE staff                   ENABLE ROW LEVEL SECURITY;

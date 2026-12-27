@@ -3,6 +3,7 @@ import { Coffee, FileDown, Plus } from 'lucide-react';
 import { repos } from '../../di/container';
 import type { Recipe } from '../../types/database.types';
 import { RecipePdfModal } from '../../components/RecipePdfModal';
+import { TableAccessBanner, extractLoadErrorMessage } from '../../components/TableAccessBanner';
 
 export const RecipesView: React.FC = () => {
   const [recipes, setRecipes] = useState<Recipe[]>([]);
@@ -12,8 +13,16 @@ export const RecipesView: React.FC = () => {
   const [category, setCategory] = useState('SIGNATURE ESPRESSO');
   const [ingredients, setIngredients] = useState('');
   const [instructions, setInstructions] = useState('');
+  const [loadErrors, setLoadErrors] = useState<string[]>([]);
 
-  const load = async () => setRecipes(await repos.recipes.list());
+  const load = async () => {
+    try {
+      setRecipes(await repos.recipes.list());
+      setLoadErrors([]);
+    } catch (err) {
+      setLoadErrors([extractLoadErrorMessage('recipes', err)]);
+    }
+  };
   useEffect(() => { load(); }, []);
 
   const create = async (e: React.FormEvent) => {
@@ -28,6 +37,7 @@ export const RecipesView: React.FC = () => {
 
   return (
     <div className="space-y-5">
+      <TableAccessBanner errors={loadErrors} onRetry={load} />
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-roast/75">Confidential parchment recipe archive with watermarked PDF export.</p>
         <button type="button" onClick={() => setAdding((v) => !v)} className="btn-caramel">

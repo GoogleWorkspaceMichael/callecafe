@@ -80,3 +80,84 @@
 .animate-brew-spin-reverse {
   animation: brew-spin-reverse 1.8s linear infinite;
 }
+
+@keyframes calle-swirl {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes calle-pin-point {
+  0%, 100% { transform: translateY(0px); }
+  45% { transform: translateY(3.2px); }
+  65% { transform: translateY(-0.8px); }
+}
+
+@keyframes calle-pin-ripple {
+  0% { transform: scale(0.45); opacity: 0.6; }
+  75% { transform: scale(1.75); opacity: 0; }
+  100% { transform: scale(1.75); opacity: 0; }
+}
+
+@keyframes calle-letter-wave {
+  0%, 100% { transform: translateY(0px) rotate(0deg); }
+  50% { transform: translateY(-2.8px) rotate(-1.5deg); }
+}
+
+.calle-swirl {
+  transform-box: view-box;
+  transform-origin: 68px 60px;
+  animation: calle-swirl 8.5s linear infinite;
+}
+
+.calle-swirl-fast {
+  transform-box: view-box;
+  transform-origin: 68px 60px;
+  animation: calle-swirl 3.6s linear infinite;
+}
+
+.calle-pin-point {
+  transform-box: view-box;
+  transform-origin: 68px 62px;
+  animation: calle-pin-point 3.1s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+}
+
+.calle-pin-ripple {
+  transform-box: view-box;
+  transform-origin: 68px 80px;
+  animation: calle-pin-ripple 3.1s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.calle-letter-wave {
+  display: inline-block;
+  animation: calle-letter-wave 3.4s ease-in-out infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .calle-swirl,
+  .calle-swirl-fast,
+  .calle-pin-point,
+  .calle-pin-ripple,
+  .calle-letter-wave {
+    animation: none !important;
+  }
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  .payslip-print-area,
+  .payslip-print-area * {
+    visibility: visible;
+  }
+  .payslip-print-area {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    background: #FAF8F5 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+  }
+}

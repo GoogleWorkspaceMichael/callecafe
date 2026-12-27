@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, Camera, Coffee, Delete, MapPin, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Camera, Delete, MapPin, ShieldCheck } from 'lucide-react';
 import Swal from 'sweetalert2';
 import { cipherService, disciplinarySweeper, geolocationService, repos } from '../../di/container';
 import { todayIso } from '../../core/data/DemoDataStore';
 import type { Location, ShiftLog } from '../../types/database.types';
 import { CameraCaptureModal } from '../../components/CameraCaptureModal';
+import { TableAccessBanner, extractLoadErrorMessage } from '../../components/TableAccessBanner';
+import { formatManilaTime } from '../../core/utils/timeFormat';
+import { CalleCafeLogo } from '../../components/CalleCafeLogo';
 
 export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
   const [locations, setLocations] = useState<Location[]>([]);
@@ -15,11 +18,16 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
   const [pendingAction, setPendingAction] = useState<'TIME_IN' | 'BREAK_START' | 'BREAK_END' | 'TIME_OUT' | null>(null);
   const [recentLogs, setRecentLogs] = useState<ShiftLog[]>([]);
   const [otp, setOtp] = useState('');
+  const [loadErrors, setLoadErrors] = useState<string[]>([]);
 
   const load = async () => {
-    const [locs, logs] = await Promise.all([repos.locations.list(), repos.shiftLogs.list()]);
-    setLocations(locs);
-    setRecentLogs(logs.slice(0, 6));
+    const [locsRes, logsRes] = await Promise.allSettled([repos.locations.list(), repos.shiftLogs.list()]);
+    const errors: string[] = [];
+    if (locsRes.status === 'fulfilled') setLocations(locsRes.value);
+    else errors.push(extractLoadErrorMessage('locations', locsRes.reason));
+    if (logsRes.status === 'fulfilled') setRecentLogs(logsRes.value.slice(0, 6));
+    else errors.push(extractLoadErrorMessage('shift_logs', logsRes.reason));
+    setLoadErrors(errors);
   };
 
   useEffect(() => {
@@ -142,9 +150,10 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
   return (
     <div className="min-h-screen bg-beanCore text-latte p-4 lg:p-8 safe-pt safe-pb">
       <div className="mx-auto max-w-6xl space-y-5">
+        <TableAccessBanner errors={loadErrors} onRetry={load} />
         <div className="flex flex-wrap items-center justify-between gap-3">
           <button type="button" onClick={onExit} className="inline-flex items-center gap-2 min-h-[44px] rounded-2xl bg-espresso border border-roast px-4 text-sm font-semibold hover:bg-roast transition-colors">
-            <ArrowLeft className="h-4 w-4" /> Back to Login
+            <ArrowLeft className="h-4 w-4" /> Back to Portal
           </button>
           <div className="flex flex-wrap items-center gap-2">
             <MapPin className="h-4 w-4 text-caramel" />
@@ -165,8 +174,10 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
           {/* Clock & Keypad */}
           <div className="lg:col-span-7 space-y-5">
             <div className="relative overflow-hidden rounded-3xl bg-roast border border-caramel/25 p-6 shadow-roast">
-              <Coffee className="pointer-events-none absolute -right-4 -bottom-4 h-36 w-36 text-espresso/30" />
-              <p className="text-xs font-semibold uppercase tracking-[0.26em] text-caramel">Store Kiosk Terminal</p>
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-xs font-semibold uppercase tracking-[0.26em] text-caramel">Store Kiosk Terminal</p>
+                <CalleCafeLogo variant="mark" tone="light" />
+              </div>
               <div className="mt-2 font-mono text-5xl sm:text-6xl font-bold tracking-wider tabular-nums">
                 {clock.toLocaleTimeString('en-PH', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
               </div>
@@ -214,7 +225,7 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                 <div key={l.id} className="rounded-2xl bg-beanCore border border-roast/80 p-4 flex items-center justify-between gap-3">
                   <div className="min-w-0">
                     <p className="truncate font-semibold text-sm">{cipherService.decryptName(l.employee_name)}</p>
-                    <p className="text-xs text-latte/60">{l.punched_in_branch ?? l.branch} · In {l.time_in ?? '—'}{l.time_out ? ` · Out ${l.time_out}` : ''}</p>
+                    <p className="text-xs text-latte/60 tabular-nums">{l.punched_in_branch ?? l.branch} · In {formatManilaTime(l.time_in)}{l.time_out ? ` · Out ${formatManilaTime(l.time_out)}` : ''}</p>
                   </div>
                   <span className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-bold ${l.is_invalidated ? 'bg-red-500/20 text-red-300' : 'bg-emerald-500/20 text-emerald-300'}`}>
                     {l.is_invalidated ? 'Forfeited' : l.time_out ? 'Out' : 'On Duty'}

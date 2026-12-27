@@ -7,8 +7,10 @@ import { auditMirrorWriter, cipherService, repos } from '../../di/container';
 import { PlainName } from '../../core/crypto/PlainName';
 import { downloadCsv } from '../../core/adapters/BrowserAdapters';
 import type { Grievance, LeaveRequest, Location, Staff } from '../../types/database.types';
+import { TableAccessBanner, extractLoadErrorMessage } from '../../components/TableAccessBanner';
+import { ActivitySummaryStrip } from '../../components/ActivitySummaryStrip';
 
-export const HrHubView: React.FC = () => {
+export const HrHubView: React.FC<{ onOpenMonitor?: () => void }> = ({ onOpenMonitor }) => {
   const [staff, setStaff] = useState<Staff[]>([]);
   const [locations, setLocations] = useState<Location[]>([]);
   const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
@@ -20,12 +22,22 @@ export const HrHubView: React.FC = () => {
   const [newRole, setNewRole] = useState('Barista');
   const [newBranch, setNewBranch] = useState('Calle Taft');
   const [newRate, setNewRate] = useState('80.63');
+  const [loadErrors, setLoadErrors] = useState<string[]>([]);
 
   const load = async () => {
-    const [s, l, lv, gr] = await Promise.all([
+    const [sRes, lRes, lvRes, grRes] = await Promise.allSettled([
       repos.staff.list(), repos.locations.list(), repos.leaves.list(), repos.grievances.list()
     ]);
-    setStaff(s); setLocations(l); setLeaves(lv); setGrievances(gr);
+    const errors: string[] = [];
+    if (sRes.status === 'fulfilled') setStaff(sRes.value);
+    else errors.push(extractLoadErrorMessage('staff', sRes.reason));
+    if (lRes.status === 'fulfilled') setLocations(lRes.value);
+    else errors.push(extractLoadErrorMessage('locations', lRes.reason));
+    if (lvRes.status === 'fulfilled') setLeaves(lvRes.value);
+    else errors.push(extractLoadErrorMessage('leaves', lvRes.reason));
+    if (grRes.status === 'fulfilled') setGrievances(grRes.value);
+    else errors.push(extractLoadErrorMessage('grievances', grRes.reason));
+    setLoadErrors(errors);
   };
 
   useEffect(() => { load(); }, []);
@@ -90,6 +102,8 @@ export const HrHubView: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      <TableAccessBanner errors={loadErrors} onRetry={load} />
+      <ActivitySummaryStrip onOpenMonitor={onOpenMonitor} title="Today’s Workforce Activity (All Branches)" />
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <div className="coffee-card p-5"><p className="text-xs font-semibold uppercase tracking-wider text-roast/60">Total Workforce</p><p className="mt-1 font-heading text-3xl font-black tabular-nums">{staff.length}</p></div>
         <div className="coffee-card p-5"><p className="text-xs font-semibold uppercase tracking-wider text-roast/60">Active Staff</p><p className="mt-1 font-heading text-3xl font-black text-emerald-700 tabular-nums">{staff.length - suspendedCount}</p></div>

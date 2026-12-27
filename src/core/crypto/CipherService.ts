@@ -82,12 +82,129 @@ export class CipherService implements ICryptoService {
       .join('');
   }
 
+  private async getAuthHeaders(): Promise<Record<string, string>> {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (this.remote) {
+      const { data } = await this.remote.auth.getSession();
+      const token = data.session?.access_token;
+      if (token) headers.Authorization = `Bearer ${token}`;
+    }
+    return headers;
+  }
+
+  private async postJson<T>(url: string, body: Record<string, unknown>, authenticated: boolean): Promise<{ ok: boolean; status: number; data: T }> {
+    const headers = authenticated
+      ? await this.getAuthHeaders()
+      : { 'Content-Type': 'application/json' };
+    const response = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body)
+    });
+    let payload: unknown = {};
+    try {
+      payload = await response.json();
+    } catch {
+      payload = {};
+    }
+    return { ok: response.ok, status: response.status, data: payload as T };
+  }
+
+  public async checkFirstTimeStatus(empId: string): Promise<{ status: 'NEEDS_SETUP' | 'READY' | 'LOCKED' | 'NOT_FOUND' | 'ERROR'; emp_id?: string; error?: string }> {
+    const res = await this.postJson<{ status: 'NEEDS_SETUP' | 'READY' | 'LOCKED' | 'NOT_FOUND' | 'ERROR'; emp_id?: string; error?: string }>(
+      '/api/auth/check-status',
+      { emp_id: empId },
+      false
+    );
+    if (!res.ok && res.data?.error) {
+      return { status: 'ERROR', error: res.data.error };
+    }
+    return res.data;
+  }
+
+  public async claimFirstTimeAccount(input: {
+    emp_id: string;
+    password: string;
+    question: string;
+    answer: string;
+  }): Promise<{ emp_id: string; email: string }> {
+    const res = await this.postJson<{ emp_id?: string; email?: string; error?: string }>(
+      '/api/auth/claim-account',
+      input,
+      false
+    );
+    if (!res.ok || !res.data?.emp_id || !res.data.email) {
+      throw new Error(res.data?.error ?? 'Could not activate account.');
+    }
+    return { emp_id: res.data.emp_id, email: res.data.email };
+  }
+
+  public async lookupRecoveryQuestion(empId: string): Promise<
+    | { status: 'OK'; emp_id: string; securityQuestion: string }
+    | { status: 'NEEDS_SETUP'; emp_id: string }
+    | { status: 'LOCKED'; emp_id: string; message: string }
+    | { status: 'INVALID'; message: string }
+  > {
+    const res = await this.postJson<
+      | { status: 'OK'; emp_id: string; securityQuestion: string }
+      | { status: 'NEEDS_SETUP'; emp_id: string }
+      | { status: 'LOCKED'; emp_id: string; message: string }
+      | { status: 'INVALID'; message: string }
+    >('/api/auth/recovery-question', { emp_id: empId }, false);
+    if (!res.ok && (!res.data || !('status' in res.data))) {
+      return { status: 'INVALID', message: 'Unable to look up recovery question.' };
+    }
+    return res.data;
+  }
+
+  public async resetPasswordWithAnswer(input: {
+    emp_id: string;
+    answer: string;
+    new_password: string;
+  }): Promise<{ ok: boolean; locked?: boolean; remainingAttempts?: number; message?: string }> {
+    const res = await this.postJson<{ ok?: boolean; locked?: boolean; remainingAttempts?: number; message?: string }>(
+      '/api/auth/reset-password',
+      input,
+      false
+    );
+    return {
+      ok: Boolean(res.ok && res.data?.ok),
+      locked: res.data?.locked,
+      remainingAttempts: res.data?.remainingAttempts,
+      message: res.data?.message
+    };
+  }
+
+  public async requestSecurityUnlock(empId: string): Promise<{ ok: boolean; message: string }> {
+    const res = await this.postJson<{ ok?: boolean; message?: string }>(
+      '/api/auth/request-unlock',
+      { emp_id: empId },
+      false
+    );
+    return {
+      ok: Boolean(res.ok && res.data?.ok),
+      message: res.data?.message ?? 'Could not submit unlock request.'
+    };
+  }
+
+  public async saveReferencePhoto(photoPath: string): Promise<void> {
+    if (!this.remote) throw new Error('Supabase session required.');
+    const res = await this.postJson<{ result?: string; error?: string }>(
+      '/api/auth/save-photo-path',
+      { photo_path: photoPath },
+      true
+    );
+    if (!res.ok) throw new Error(res.data?.error ?? 'Could not save reference photo.');
+  }
+
   public async completeSecuritySetup(question: string, answer: string): Promise<void> {
     if (!this.remote) throw new Error('Supabase session required.');
-    const { error } = await this.remote.functions.invoke('crypto-proxy', {
-      body: { action: 'completeSetup', question, answer }
-    });
-    if (error) throw new Error(error.message);
+    const res = await this.postJson<{ result?: string; error?: string }>(
+      '/api/auth/complete-setup',
+      { question, answer },
+      true
+    );
+    if (!res.ok) throw new Error(res.data?.error ?? 'Could not complete security setup.');
   }
 
   public async provisionStaff(input: {
@@ -98,15 +215,15 @@ export class CipherService implements ICryptoService {
     rate: number;
   }): Promise<{ email: string; temporary_password: string }> {
     if (!this.remote) throw new Error('Supabase session required.');
-    const { data, error } = await this.remote.functions.invoke('crypto-proxy', {
-      body: { action: 'provisionStaff', ...input }
-    });
-    if (error) throw new Error(error.message);
-    const payload = data as { email?: string; temporary_password?: string } | null;
-    if (!payload?.email || !payload.temporary_password) {
-      throw new Error('Staff provisioning did not return a one-time password.');
+    const res = await this.postJson<{ email?: string; temporary_password?: string; error?: string }>(
+      '/api/staff/provision',
+      input,
+      true
+    );
+    if (!res.ok || !res.data?.email || !res.data.temporary_password) {
+      throw new Error(res.data?.error ?? 'Staff provisioning did not return a one-time password.');
     }
-    return { email: payload.email, temporary_password: payload.temporary_password };
+    return { email: res.data.email, temporary_password: res.data.temporary_password };
   }
 
   private encode(value: string): string {
@@ -115,26 +232,45 @@ export class CipherService implements ICryptoService {
     return `ENC-${toBase64(tagged).split('').reverse().join('')}`;
   }
 
-  private decode(cipherText: string): string {
+  private decodeOnce(cipherText: string): string | null {
     try {
       const payload = cipherText.slice(4).split('').reverse().join('');
       const decoded = fromBase64(payload);
-      const suffix = `::${this.secretKey}`;
-      if (!decoded.endsWith(suffix)) return '[Protected Name]';
-      return decoded.slice(0, -suffix.length).split('').reverse().join('');
+      // 1. V7.0 format: reverse(plainText) + "::" + secretKey
+      const v7Suffix = `::${this.secretKey}`;
+      if (decoded.endsWith(v7Suffix)) {
+        return decoded.slice(0, -v7Suffix.length).split('').reverse().join('');
+      }
+      // 2. Legacy callecafe.txt format: plainText + secretKey
+      if (decoded.endsWith(this.secretKey)) {
+        return decoded.slice(0, -this.secretKey.length);
+      }
+      return null;
     } catch {
-      return cipherText;
+      return null;
     }
+  }
+
+  private decode(cipherText: string): string {
+    const first = this.decodeOnce(cipherText);
+    if (first === null) return '[Protected Name]';
+    if (first.startsWith('ENC-')) {
+      const second = this.decodeOnce(first);
+      return second === null ? '[Protected Name]' : second;
+    }
+    return first;
   }
 
   private async remoteAction(action: string, value: string): Promise<string> {
     if (!this.remote) throw new Error('Supabase client is not configured.');
-    const { data, error } = await this.remote.functions.invoke('crypto-proxy', {
-      body: { action, value }
-    });
-    if (error) throw new Error(error.message);
-    const result = (data as { result?: string } | null)?.result;
-    if (typeof result !== 'string') throw new Error('Crypto proxy returned an empty result.');
-    return result;
+    const res = await this.postJson<{ result?: string; error?: string }>(
+      '/api/crypto/action',
+      { action, value },
+      true
+    );
+    if (!res.ok || typeof res.data?.result !== 'string') {
+      throw new Error(res.data?.error ?? 'Server crypto request failed.');
+    }
+    return res.data.result;
   }
 }

@@ -6,14 +6,21 @@ import { ENV } from '../../config/env';
 import { canRoleViewApproval, requiredSignaturesFor } from '../../config/constants';
 import { approvalRegistry, repos, supabaseClient } from '../../di/container';
 import type { ApprovalRecord } from '../../types/database.types';
+import { TableAccessBanner, extractLoadErrorMessage } from '../../components/TableAccessBanner';
 
 export const ApprovalsView: React.FC = () => {
   const { user } = useAuth();
   const [items, setItems] = useState<ApprovalRecord[]>([]);
+  const [loadErrors, setLoadErrors] = useState<string[]>([]);
 
   const load = async () => {
-    const all = await repos.approvals.list();
-    setItems(all.filter((a) => !user || canRoleViewApproval(user.role, a.action_type)));
+    try {
+      const all = await repos.approvals.list();
+      setItems(all.filter((a) => !user || canRoleViewApproval(user.role, a.action_type)));
+      setLoadErrors([]);
+    } catch (err) {
+      setLoadErrors([extractLoadErrorMessage('hr_approvals', err)]);
+    }
   };
 
   useEffect(() => { load(); }, [user?.role]);
@@ -77,6 +84,7 @@ export const ApprovalsView: React.FC = () => {
 
   return (
     <div className="space-y-4">
+      <TableAccessBanner errors={loadErrors} onRetry={load} />
       <div className="coffee-card p-5 flex items-center justify-between gap-4">
         <div>
           <h2 className="font-heading text-lg font-bold flex items-center gap-2">

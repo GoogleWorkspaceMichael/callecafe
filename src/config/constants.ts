@@ -22,6 +22,20 @@ export const CORPORATE_ROLES = [
 export const ALL_ROLES = [...STORE_ROLES, ...CORPORATE_ROLES] as const;
 export type StaffRole = (typeof ALL_ROLES)[number];
 
+export const MANAGER_PLUS_ROLES = [
+  'Admin',
+  'HR',
+  'Finance',
+  'Head Finance',
+  'Manager',
+  'Floor Manager',
+  'Supervisor'
+] as const;
+
+export function canManageAndLaunchKiosk(role: string): boolean {
+  return (MANAGER_PLUS_ROLES as readonly string[]).includes(role);
+}
+
 export type RegionCode = 'NCR' | 'IVA_CAVITE' | 'IVA_RIZAL' | 'CAR_BAGUIO';
 export type DayMode = 'REGULAR' | 'PEAK' | 'LOW_TRAFFIC';
 
@@ -43,6 +57,7 @@ export const ANIMAL_ALIASES = [
 ] as const;
 
 export const SECURITY_QUESTIONS = [
+  "What is your mother's maiden name?",
   'What was the name of your first pet?',
   'Which city were you born in?',
   'What is your favorite coffee origin or drink?',

@@ -16,6 +16,9 @@ export interface Location {
   peak_min_staff: number;
   peak_max_staff: number;
   peak_days: string[];
+  latitude?: number | null;
+  longitude?: number | null;
+  geofence_radius_m?: number | null;
   status: 'Active' | 'Inactive';
 }
 
@@ -260,3 +263,18 @@ export interface KioskOtp {
   generatedBy: string;
   expiresAt: number;
 }
+
+export interface LoginEvent {
+  id: string;
+  emp_id: string;
+  employee_name: string;
+  role: string;
+  branch: string;
+  event_type: 'LOGIN' | 'LOGOUT';
+  device_label: string;
+  device_id: string;
+  user_agent: string | null;
+  event_date: string; // YYYY-MM-DD (Asia/Manila)
+  created_at?: string;
+}
+

@@ -1,6 +1,6 @@
 import type {
   ApprovalRecord, BranchShiftTemplate, Delivery, Grievance, Holiday, JobOrder,
-  LeaveRequest, Location, Memo, Recipe, SalesRecord, Shift, ShiftLog, Staff,
+  LeaveRequest, Location, LoginEvent, Memo, Recipe, SalesRecord, Shift, ShiftLog, Staff,
   SupplyRequest, Timesheet
 } from '../../types/database.types';
 import type { ICryptoService } from '../interfaces/IDataIO';
@@ -22,6 +22,7 @@ export interface CalleDatabase {
   deliveries: Delivery[];
   job_orders: JobOrder[];
   recipes: Recipe[];
+  login_events: LoginEvent[];
 }
 
 export const todayIso = (): string => new Date().toISOString().slice(0, 10);
@@ -31,16 +32,16 @@ export function createSeedDatabase(crypto: ICryptoService): CalleDatabase {
   const enc = (name: string) => crypto.encryptName(name);
 
   const locations: Location[] = [
-    { id: 1, name: 'Calle España', location_type: 'Store', open_time: '08:00', close_time: '02:00', is_24_hours: false, region_code: 'NCR', cluster_zone: 'MANILA_U_BELT', base_rate: 80.63, out_of_region_per_diem: 350, reg_min_staff: 8, reg_max_staff: 15, peak_min_staff: 10, peak_max_staff: 17, peak_days: ['Friday', 'Saturday', 'Sunday'], status: 'Active' },
-    { id: 2, name: 'Calle Taft', location_type: 'Store', open_time: '08:00', close_time: '02:00', is_24_hours: false, region_code: 'NCR', cluster_zone: 'MANILA_U_BELT', base_rate: 80.63, out_of_region_per_diem: 350, reg_min_staff: 15, reg_max_staff: 17, peak_min_staff: 17, peak_max_staff: 17, peak_days: ['Friday', 'Saturday', 'Sunday'], status: 'Active' },
-    { id: 3, name: 'Calle Intramuros', location_type: 'Store', open_time: '08:00', close_time: '02:00', is_24_hours: false, region_code: 'NCR', cluster_zone: 'MANILA_U_BELT', base_rate: 80.63, out_of_region_per_diem: 350, reg_min_staff: 8, reg_max_staff: 14, peak_min_staff: 10, peak_max_staff: 16, peak_days: ['Friday', 'Saturday', 'Sunday'], status: 'Active' },
-    { id: 4, name: 'Calle Dapitan', location_type: 'Store', open_time: '08:00', close_time: '02:00', is_24_hours: false, region_code: 'NCR', cluster_zone: 'MANILA_U_BELT', base_rate: 80.63, out_of_region_per_diem: 350, reg_min_staff: 6, reg_max_staff: 8, peak_min_staff: 8, peak_max_staff: 8, peak_days: ['Friday', 'Saturday', 'Sunday'], status: 'Active' },
-    { id: 5, name: 'Calle SM North', location_type: 'Mall', open_time: '10:00', close_time: '22:00', is_24_hours: false, region_code: 'NCR', cluster_zone: 'NORTH_MALL', base_rate: 80.63, out_of_region_per_diem: 350, reg_min_staff: 6, reg_max_staff: 10, peak_min_staff: 8, peak_max_staff: 12, peak_days: ['Friday', 'Saturday', 'Sunday'], status: 'Active' },
-    { id: 6, name: 'Calle Admin', location_type: 'HQ', open_time: '08:00', close_time: '17:00', is_24_hours: false, region_code: 'NCR', cluster_zone: 'HQ', base_rate: 95.00, out_of_region_per_diem: 350, reg_min_staff: 4, reg_max_staff: 8, peak_min_staff: 4, peak_max_staff: 8, peak_days: ['Friday'], status: 'Active' },
-    { id: 7, name: 'Calle Pastry', location_type: 'Commissary', open_time: '04:00', close_time: '20:00', is_24_hours: false, region_code: 'NCR', cluster_zone: 'COMMISSARY', base_rate: 80.63, out_of_region_per_diem: 350, reg_min_staff: 6, reg_max_staff: 10, peak_min_staff: 8, peak_max_staff: 12, peak_days: ['Friday', 'Saturday'], status: 'Active' },
-    { id: 8, name: 'Calle Tagaytay', location_type: '24_7', open_time: null, close_time: null, is_24_hours: true, region_code: 'IVA_CAVITE', cluster_zone: 'SOUTH_CAVITE', base_rate: 65.00, out_of_region_per_diem: 350, reg_min_staff: 20, reg_max_staff: 25, peak_min_staff: 30, peak_max_staff: 35, peak_days: ['Friday', 'Saturday', 'Sunday'], status: 'Active' },
-    { id: 9, name: 'Calle Montalban', location_type: 'Store', open_time: '10:00', close_time: '03:00', is_24_hours: false, region_code: 'IVA_RIZAL', cluster_zone: 'EAST_RIZAL', base_rate: 65.00, out_of_region_per_diem: 350, reg_min_staff: 6, reg_max_staff: 10, peak_min_staff: 8, peak_max_staff: 12, peak_days: ['Friday', 'Saturday', 'Sunday'], status: 'Active' },
-    { id: 10, name: 'Calle Baguio', location_type: '24_7', open_time: null, close_time: null, is_24_hours: true, region_code: 'CAR_BAGUIO', cluster_zone: 'NORTH_LUZON', base_rate: 58.75, out_of_region_per_diem: 450, reg_min_staff: 14, reg_max_staff: 20, peak_min_staff: 20, peak_max_staff: 26, peak_days: ['Friday', 'Saturday', 'Sunday'], status: 'Active' }
+    { id: 1, name: 'Calle España', location_type: 'Store', open_time: '08:00', close_time: '02:00', is_24_hours: false, region_code: 'NCR', cluster_zone: 'MANILA_U_BELT', base_rate: 80.63, out_of_region_per_diem: 350, reg_min_staff: 8, reg_max_staff: 15, peak_min_staff: 10, peak_max_staff: 17, peak_days: ['Friday', 'Saturday', 'Sunday'], latitude: 14.6091, longitude: 120.9896, geofence_radius_m: 20, status: 'Active' },
+    { id: 2, name: 'Calle Taft', location_type: 'Store', open_time: '08:00', close_time: '02:00', is_24_hours: false, region_code: 'NCR', cluster_zone: 'MANILA_U_BELT', base_rate: 80.63, out_of_region_per_diem: 350, reg_min_staff: 15, reg_max_staff: 17, peak_min_staff: 17, peak_max_staff: 17, peak_days: ['Friday', 'Saturday', 'Sunday'], latitude: 14.5648, longitude: 120.9932, geofence_radius_m: 20, status: 'Active' },
+    { id: 3, name: 'Calle Intramuros', location_type: 'Store', open_time: '08:00', close_time: '02:00', is_24_hours: false, region_code: 'NCR', cluster_zone: 'MANILA_U_BELT', base_rate: 80.63, out_of_region_per_diem: 350, reg_min_staff: 8, reg_max_staff: 14, peak_min_staff: 10, peak_max_staff: 16, peak_days: ['Friday', 'Saturday', 'Sunday'], latitude: 14.5896, longitude: 120.9747, geofence_radius_m: 20, status: 'Active' },
+    { id: 4, name: 'Calle Dapitan', location_type: 'Store', open_time: '08:00', close_time: '02:00', is_24_hours: false, region_code: 'NCR', cluster_zone: 'MANILA_U_BELT', base_rate: 80.63, out_of_region_per_diem: 350, reg_min_staff: 8, reg_max_staff: 8, peak_min_staff: 8, peak_max_staff: 8, peak_days: ['Friday', 'Saturday', 'Sunday'], latitude: 14.6143, longitude: 120.9888, geofence_radius_m: 20, status: 'Active' },
+    { id: 5, name: 'Calle SM North', location_type: 'Mall', open_time: '10:00', close_time: '22:00', is_24_hours: false, region_code: 'NCR', cluster_zone: 'NORTH_MALL', base_rate: 80.63, out_of_region_per_diem: 350, reg_min_staff: 6, reg_max_staff: 10, peak_min_staff: 8, peak_max_staff: 12, peak_days: ['Friday', 'Saturday', 'Sunday'], latitude: 14.6565, longitude: 121.0298, geofence_radius_m: 25, status: 'Active' },
+    { id: 6, name: 'Calle Admin', location_type: 'HQ', open_time: '08:00', close_time: '17:00', is_24_hours: false, region_code: 'NCR', cluster_zone: 'HQ', base_rate: 95.00, out_of_region_per_diem: 350, reg_min_staff: 4, reg_max_staff: 8, peak_min_staff: 4, peak_max_staff: 8, peak_days: ['Friday'], latitude: 14.6095, longitude: 120.9901, geofence_radius_m: 20, status: 'Active' },
+    { id: 7, name: 'Calle Pastry', location_type: 'Commissary', open_time: '04:00', close_time: '20:00', is_24_hours: false, region_code: 'NCR', cluster_zone: 'COMMISSARY', base_rate: 80.63, out_of_region_per_diem: 350, reg_min_staff: 6, reg_max_staff: 10, peak_min_staff: 8, peak_max_staff: 12, peak_days: ['Friday', 'Saturday'], latitude: 14.6200, longitude: 121.0005, geofence_radius_m: 25, status: 'Active' },
+    { id: 8, name: 'Calle Tagaytay', location_type: '24_7', open_time: null, close_time: null, is_24_hours: true, region_code: 'IVA_CAVITE', cluster_zone: 'SOUTH_CAVITE', base_rate: 65.00, out_of_region_per_diem: 350, reg_min_staff: 20, reg_max_staff: 25, peak_min_staff: 30, peak_max_staff: 35, peak_days: ['Friday', 'Saturday', 'Sunday'], latitude: 14.1153, longitude: 120.9621, geofence_radius_m: 25, status: 'Active' },
+    { id: 9, name: 'Calle Montalban', location_type: 'Store', open_time: '10:00', close_time: '03:00', is_24_hours: false, region_code: 'IVA_RIZAL', cluster_zone: 'EAST_RIZAL', base_rate: 65.00, out_of_region_per_diem: 350, reg_min_staff: 6, reg_max_staff: 10, peak_min_staff: 8, peak_max_staff: 12, peak_days: ['Friday', 'Saturday', 'Sunday'], latitude: 14.7294, longitude: 121.1422, geofence_radius_m: 20, status: 'Active' },
+    { id: 10, name: 'Calle Baguio', location_type: '24_7', open_time: null, close_time: null, is_24_hours: true, region_code: 'CAR_BAGUIO', cluster_zone: 'NORTH_LUZON', base_rate: 58.75, out_of_region_per_diem: 450, reg_min_staff: 14, reg_max_staff: 20, peak_min_staff: 20, peak_max_staff: 26, peak_days: ['Friday', 'Saturday', 'Sunday'], latitude: 16.4023, longitude: 120.5960, geofence_radius_m: 25, status: 'Active' }
   ];
 
   const tpl = (
@@ -49,26 +50,44 @@ export function createSeedDatabase(crypto: ICryptoService): CalleDatabase {
   ): BranchShiftTemplate => ({ id, branch, shift_name, start_time, end_time, day_mode, critical_roles, buffer_roles, is_active: true });
 
   const branch_shift_templates: BranchShiftTemplate[] = [
-    tpl('t1', 'Calle Taft', 'Opening', '08:00', '17:00', 'REGULAR', { Manager: 1, Counter: 1, Barista: 1, Kitchen: 1 }),
-    tpl('t2', 'Calle Taft', 'Opening', '08:00', '17:00', 'PEAK', { Manager: 1, Counter: 1, Barista: 1, Kitchen: 1 }),
-    tpl('t3', 'Calle Taft', 'Mid-Morning', '10:00', '19:00', 'REGULAR', { Manager: 1, Kitchen: 1, Barista: 1 }),
-    tpl('t4', 'Calle Taft', 'Mid Shift', '12:00', '21:00', 'PEAK', { Barista: 1, Kitchen: 1 }),
-    tpl('t5', 'Calle Taft', 'Mid-Closing', '15:00', '00:00', 'REGULAR', { Barista: 1, Kitchen: 1, Housekeeper: 1 }),
-    tpl('t6', 'Calle Taft', 'Closing', '17:00', '02:00', 'REGULAR', { Manager: 1, Barista: 1, Kitchen: 1, Counter: 1 }, { Dining: 1 }),
-    tpl('tg1', 'Calle Tagaytay', 'Opening', '06:00', '15:00', 'REGULAR', { Manager: 1, Barista: 1, Kitchen: 1, Maintenance: 1 }, { Counter: 1 }),
-    tpl('tg2', 'Calle Tagaytay', 'Morning', '09:00', '18:00', 'REGULAR', { 'Floor Manager': 1, Kitchen: 1, Dining: 1 }, { Barista: 1 }),
-    tpl('tg3', 'Calle Tagaytay', 'Midshift', '12:00', '21:00', 'REGULAR', { Counter: 1, Barista: 1 }, { Dining: 1 }),
-    tpl('tg4', 'Calle Tagaytay', 'Afternoon', '15:00', '00:00', 'REGULAR', { Manager: 1, Kitchen: 1 }, { Dining: 1 }),
-    tpl('tg5', 'Calle Tagaytay', 'Evening', '18:00', '03:00', 'REGULAR', { 'Floor Manager': 1, Counter: 1, Barista: 1, Kitchen: 1 }),
-    tpl('tg6', 'Calle Tagaytay', 'Night', '21:00', '06:00', 'REGULAR', { Manager: 1, Counter: 1, Barista: 1, Kitchen: 1 }, { Dining: 1 }),
-    tpl('tg7', 'Calle Tagaytay', 'Overnight', '00:00', '09:00', 'REGULAR', { 'Floor Manager': 1 }),
-    tpl('tg8', 'Calle Tagaytay', 'Parking', '12:00', '21:00', 'PEAK', { 'Parking Attendant': 3 }),
-    tpl('d1', 'Calle Dapitan', 'Opening', '08:00', '17:00', 'REGULAR', { Manager: 1, Barista: 1, Kitchen: 1 }),
-    tpl('d2', 'Calle Dapitan', 'Mid Shift 1', '12:00', '21:00', 'REGULAR', { Counter: 1 }),
-    tpl('d3', 'Calle Dapitan', 'Mid Shift 2', '15:00', '00:00', 'REGULAR', {}, { Barista: 1 }),
-    tpl('d4', 'Calle Dapitan', 'Closing', '17:00', '02:00', 'REGULAR', { Counter: 1, Barista: 1, Kitchen: 1 }),
-    tpl('d5', 'Calle Dapitan', 'Opening', '08:00', '17:00', 'LOW_TRAFFIC', { Manager: 1, Barista: 1, Kitchen: 1 }),
-    tpl('d6', 'Calle Dapitan', 'Closing', '17:00', '02:00', 'LOW_TRAFFIC', { Counter: 1, Barista: 1, Kitchen: 1 }),
+    // Calle Taft (PDF: Mon–Thu Regular 15–17, Fri–Sun Peak 17 incl. Mid Shift)
+    tpl('t-reg-1', 'Calle Taft', 'Opening', '08:00', '17:00', 'REGULAR', { Manager: 1, Counter: 1, Barista: 1, Kitchen: 1 }),
+    tpl('t-reg-2', 'Calle Taft', 'Mid-Morning', '10:00', '19:00', 'REGULAR', { Manager: 1, Kitchen: 1, Barista: 1 }),
+    tpl('t-reg-3', 'Calle Taft', 'Mid-Closing', '15:00', '00:00', 'REGULAR', { Barista: 1, Kitchen: 1, Housekeeper: 1 }),
+    tpl('t-reg-4', 'Calle Taft', 'Closing', '17:00', '02:00', 'REGULAR', { Manager: 1, Barista: 1, Kitchen: 1, Counter: 1, Dining: 1 }),
+    tpl('t-pk-1', 'Calle Taft', 'Opening', '08:00', '17:00', 'PEAK', { Manager: 1, Counter: 1, Barista: 1, Kitchen: 1 }),
+    tpl('t-pk-2', 'Calle Taft', 'Mid-Morning', '10:00', '19:00', 'PEAK', { Manager: 1, Kitchen: 1, Barista: 1 }),
+    tpl('t-pk-3', 'Calle Taft', 'Mid Shift', '12:00', '21:00', 'PEAK', { Barista: 1, Kitchen: 1 }),
+    tpl('t-pk-4', 'Calle Taft', 'Mid-Closing', '15:00', '00:00', 'PEAK', { Barista: 1, Kitchen: 1, Housekeeper: 1 }),
+    tpl('t-pk-5', 'Calle Taft', 'Closing', '17:00', '02:00', 'PEAK', { Manager: 1, Barista: 1, Kitchen: 1, Counter: 1, Dining: 1 }),
+
+    // Calle Tagaytay 24/7 (PDF: 3h staggered starts — Regular 20–25, Peak 30–35 incl. 3 Parking)
+    tpl('tg-reg-1', 'Calle Tagaytay', 'Opening', '06:00', '15:00', 'REGULAR', { Manager: 1, Barista: 1, Kitchen: 1, Maintenance: 1 }, { Counter: 1 }),
+    tpl('tg-reg-2', 'Calle Tagaytay', 'Morning', '09:00', '18:00', 'REGULAR', { 'Floor Manager': 1, Kitchen: 1, Dining: 1 }, { Barista: 1 }),
+    tpl('tg-reg-3', 'Calle Tagaytay', 'Midshift', '12:00', '21:00', 'REGULAR', { Counter: 1, Barista: 1 }, { Dining: 1 }),
+    tpl('tg-reg-4', 'Calle Tagaytay', 'Afternoon', '15:00', '00:00', 'REGULAR', { Manager: 1, Kitchen: 1, Dining: 1 }),
+    tpl('tg-reg-5', 'Calle Tagaytay', 'Evening', '18:00', '03:00', 'REGULAR', { 'Floor Manager': 1, Counter: 1, Barista: 1, Kitchen: 1 }),
+    tpl('tg-reg-6', 'Calle Tagaytay', 'Night', '21:00', '06:00', 'REGULAR', { Manager: 1, Counter: 1, Barista: 1, Kitchen: 1, Dining: 1 }),
+    tpl('tg-reg-7', 'Calle Tagaytay', 'Overnight', '00:00', '09:00', 'REGULAR', { 'Floor Manager': 1 }),
+    tpl('tg-pk-1', 'Calle Tagaytay', 'Opening', '06:00', '15:00', 'PEAK', { Manager: 1, Counter: 1, Barista: 1, Kitchen: 1, Dining: 1 }),
+    tpl('tg-pk-2', 'Calle Tagaytay', 'Morning', '09:00', '18:00', 'PEAK', { 'Floor Manager': 1, Barista: 1, Kitchen: 1, Dining: 1 }),
+    tpl('tg-pk-3', 'Calle Tagaytay', 'Midshift', '12:00', '21:00', 'PEAK', { Manager: 1, Counter: 1, Barista: 1, Dining: 1 }),
+    tpl('tg-pk-4', 'Calle Tagaytay', 'Afternoon', '15:00', '00:00', 'PEAK', { Manager: 1, Barista: 1, Kitchen: 1, Dining: 1 }),
+    tpl('tg-pk-5', 'Calle Tagaytay', 'Evening', '18:00', '03:00', 'PEAK', { 'Floor Manager': 1, Counter: 1, Barista: 1, Kitchen: 1, Dining: 1 }),
+    tpl('tg-pk-6', 'Calle Tagaytay', 'Night', '21:00', '06:00', 'PEAK', { Manager: 1, Counter: 1, Barista: 1, Kitchen: 1, Dining: 1 }),
+    tpl('tg-pk-7', 'Calle Tagaytay', 'Overnight', '00:00', '09:00', 'PEAK', { 'Floor Manager': 1, Kitchen: 1, Dining: 1 }),
+    tpl('tg-pk-8', 'Calle Tagaytay', 'Parking', '12:00', '21:00', 'PEAK', { 'Parking Attendant': 3 }),
+
+    // Calle Dapitan (PDF: Mon–Sun Regular 8, Holidays/No-class Low-Traffic 6–7)
+    tpl('d-reg-1', 'Calle Dapitan', 'Opening', '08:00', '17:00', 'REGULAR', { Manager: 1, Barista: 1, Kitchen: 1 }),
+    tpl('d-reg-2', 'Calle Dapitan', 'Mid Shift 1', '12:00', '21:00', 'REGULAR', { Counter: 1 }),
+    tpl('d-reg-3', 'Calle Dapitan', 'Mid Shift 2', '15:00', '00:00', 'REGULAR', {}, { Any: 1 }),
+    tpl('d-reg-4', 'Calle Dapitan', 'Closing', '17:00', '02:00', 'REGULAR', { Counter: 1, Barista: 1, Kitchen: 1 }),
+    tpl('d-low-1', 'Calle Dapitan', 'Opening', '08:00', '17:00', 'LOW_TRAFFIC', { Manager: 1, Barista: 1, Kitchen: 1 }),
+    tpl('d-low-2', 'Calle Dapitan', 'Mid Shift 1', '12:00', '21:00', 'LOW_TRAFFIC', {}, { Counter: 1 }),
+    tpl('d-low-3', 'Calle Dapitan', 'Closing', '17:00', '02:00', 'LOW_TRAFFIC', { Counter: 1, Barista: 1, Kitchen: 1 }),
+
+    // Other branches (fall back cleanly to REGULAR on Peak/Low-Traffic days)
     tpl('e1', 'Calle España', 'Opening', '08:00', '17:00', 'REGULAR', { Manager: 1, Barista: 1, Kitchen: 1 }),
     tpl('e2', 'Calle España', 'Closing', '17:00', '02:00', 'REGULAR', { Manager: 1, Barista: 1, Kitchen: 1 }),
     tpl('i1', 'Calle Intramuros', 'Opening', '08:00', '17:00', 'REGULAR', { Manager: 1, Barista: 1, Kitchen: 1 }),
@@ -218,9 +237,17 @@ export function createSeedDatabase(crypto: ICryptoService): CalleDatabase {
     }
   ];
 
+  const nowIso = new Date().toISOString();
+  const login_events: LoginEvent[] = [
+    { id: 'LGN-DEMO-1', emp_id: 'CC-003', employee_name: enc('Rafael Mendoza'), role: 'Head Finance', branch: 'Calle Admin', event_type: 'LOGIN', device_label: 'Chromebook · Chrome', device_id: 'DEV-FIN-01', user_agent: 'Demo Seed', event_date: today, created_at: nowIso },
+    { id: 'LGN-DEMO-2', emp_id: 'CC-005', employee_name: enc('Marco Villanueva'), role: 'Manager', branch: 'Calle Taft', event_type: 'LOGIN', device_label: 'Android · Chrome', device_id: 'DEV-TAFT-01', user_agent: 'Demo Seed', event_date: today, created_at: nowIso },
+    { id: 'LGN-DEMO-3', emp_id: 'CC-101', employee_name: enc('Paolo Cruz'), role: 'Barista', branch: 'Calle Taft', event_type: 'LOGIN', device_label: 'Android · Chrome', device_id: 'DEV-BAR-01', user_agent: 'Demo Seed', event_date: today, created_at: nowIso },
+    { id: 'LGN-DEMO-4', emp_id: 'CC-006', employee_name: enc('Trisha Lim'), role: 'Floor Manager', branch: 'Calle Tagaytay', event_type: 'LOGIN', device_label: 'iPad · Safari', device_id: 'DEV-TAG-01', user_agent: 'Demo Seed', event_date: today, created_at: nowIso }
+  ];
+
   return {
     locations, branch_shift_templates, staff, shifts, shift_logs, timesheets,
     hr_approvals, holidays, leaves, sales_data, grievances, memos,
-    supply_requests, deliveries, job_orders, recipes
+    supply_requests, deliveries, job_orders, recipes, login_events
   };
 }

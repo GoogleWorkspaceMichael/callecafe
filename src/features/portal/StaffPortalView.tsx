@@ -8,6 +8,8 @@ import { todayIso } from '../../core/data/DemoDataStore';
 import type { LeaveRequest, Memo, ShiftLog, Timesheet } from '../../types/database.types';
 import { PayslipModal } from '../../components/PayslipModal';
 import { CameraCaptureModal } from '../../components/CameraCaptureModal';
+import { TableAccessBanner, extractLoadErrorMessage } from '../../components/TableAccessBanner';
+import { formatManilaTime } from '../../core/utils/timeFormat';
 
 export const StaffPortalView: React.FC = () => {
   const { user } = useAuth();
@@ -17,6 +19,7 @@ export const StaffPortalView: React.FC = () => {
   const [memos, setMemos] = useState<Memo[]>([]);
   const [selectedSlip, setSelectedSlip] = useState<Timesheet | null>(null);
   const [camOpen, setCamOpen] = useState(false);
+  const [loadErrors, setLoadErrors] = useState<string[]>([]);
 
   // Forms
   const [leaveType, setLeaveType] = useState<LeaveRequest['type']>('Sick');
@@ -27,13 +30,19 @@ export const StaffPortalView: React.FC = () => {
 
   const load = async () => {
     if (!user) return;
-    const [lg, ts, lv, mm] = await Promise.all([
+    const [lgRes, tsRes, lvRes, mmRes] = await Promise.allSettled([
       repos.shiftLogs.list(), repos.timesheets.list(), repos.leaves.list(), repos.memos.list()
     ]);
-    setLogs(lg.filter((l) => l.emp_id === user.emp_id));
-    setTimesheets(ts.filter((t) => t.emp_id === user.emp_id));
-    setLeaves(lv.filter((l) => l.emp_id === user.emp_id));
-    setMemos(mm.filter((m) => m.emp_id === user.emp_id));
+    const errors: string[] = [];
+    if (lgRes.status === 'fulfilled') setLogs(lgRes.value.filter((l) => l.emp_id === user.emp_id));
+    else errors.push(extractLoadErrorMessage('shift_logs', lgRes.reason));
+    if (tsRes.status === 'fulfilled') setTimesheets(tsRes.value.filter((t) => t.emp_id === user.emp_id));
+    else errors.push(extractLoadErrorMessage('timesheets', tsRes.reason));
+    if (lvRes.status === 'fulfilled') setLeaves(lvRes.value.filter((l) => l.emp_id === user.emp_id));
+    else errors.push(extractLoadErrorMessage('leaves', lvRes.reason));
+    if (mmRes.status === 'fulfilled') setMemos(mmRes.value.filter((m) => m.emp_id === user.emp_id));
+    else errors.push(extractLoadErrorMessage('memos', mmRes.reason));
+    setLoadErrors(errors);
   };
 
   useEffect(() => { load(); }, [user?.emp_id]);
@@ -120,6 +129,7 @@ export const StaffPortalView: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      <TableAccessBanner errors={loadErrors} onRetry={load} />
       {/* KPI Strip */}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <div className="coffee-card p-5 flex items-center justify-between">
@@ -179,7 +189,7 @@ export const StaffPortalView: React.FC = () => {
                     <p className="font-semibold text-sm">{ts.date} · {ts.worked_branch}</p>
                     <p className="text-xs text-roast/70 tabular-nums">Net: ₱{ts.net_pay.toFixed(2)} · {ts.reg_hrs + ts.ot_hrs} hrs</p>
                   </div>
-                  <button type="button" onClick={() => setSelectedSlip(ts)} className="btn-primary text-xs px-3.5 py-2">View PDF</button>
+                  <button type="button" onClick={() => setSelectedSlip(ts)} className="btn-primary text-xs px-3.5 py-2 shrink-0">View Payslip</button>
                 </div>
               ))}
             </div>
@@ -282,8 +292,8 @@ export const StaffPortalView: React.FC = () => {
                   <tr key={l.id} className="border-b border-stone-100 last:border-none">
                     <td className="py-2.5 pr-4 tabular-nums">{l.date}</td>
                     <td className="py-2.5 pr-4">{l.punched_in_branch ?? l.branch}</td>
-                    <td className="py-2.5 pr-4 tabular-nums">{l.time_in ?? '—'}</td>
-                    <td className="py-2.5 pr-4 tabular-nums">{l.time_out ?? '—'}</td>
+                    <td className="py-2.5 pr-4 tabular-nums whitespace-nowrap">{formatManilaTime(l.time_in)}</td>
+                    <td className="py-2.5 pr-4 tabular-nums whitespace-nowrap">{formatManilaTime(l.time_out)}</td>
                     <td className="py-2.5"><span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${l.is_invalidated ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-700'}`}>{l.hr_note}</span></td>
                   </tr>
                 ))}

@@ -10,6 +10,19 @@ import { GatekeeperService } from '../src/domain/attendance/GatekeeperService';
 import { DisciplinarySweeper } from '../src/domain/attendance/DisciplinarySweeper';
 import { ApprovalExecutorRegistry } from '../src/domain/approvals/ApprovalExecutorRegistry';
 import type { Location, Staff } from '../src/types/database.types';
+import { formatManilaTime } from '../src/core/utils/timeFormat';
+import {
+  DEFAULT_GEOFENCE_RADIUS_M,
+  evaluateGeofence,
+  haversineDistanceMeters,
+  validateCoordinates
+} from '../src/domain/attendance/GeofenceHelper';
+import { AutoScheduleEngine, resolveDayMode } from '../src/domain/scheduling/AutoScheduleEngine';
+import { createSeedDatabase } from '../src/core/data/DemoDataStore';
+import { canManageAndLaunchKiosk } from '../src/config/constants';
+import { parseDeviceInfo, todayManilaIso } from '../src/core/utils/deviceInfo';
+import { buildTestStaffRows, isTestStaffId } from '../src/domain/scheduling/TestRosterSeed';
+import type { BranchShiftTemplate, Holiday } from '../src/types/database.types';
 
 const ncr = { name: 'Calle Taft', region_code: 'NCR' as const, base_rate: 80.63, out_of_region_per_diem: 350 };
 const tagaytay = { name: 'Calle Tagaytay', region_code: 'IVA_CAVITE' as const, base_rate: 65, out_of_region_per_diem: 350 };
@@ -29,6 +42,21 @@ describe('CipherService', () => {
     const b = await cipher.hashSecret('calle123');
     expect(a).toBe(b);
     expect(a).toHaveLength(64);
+  });
+
+  it('decodes legacy callecafe.txt ENC- format including UTF-8 characters', () => {
+    const legacyEncode = (text: string, key: string) =>
+      `ENC-${Buffer.from(text + key, 'utf8').toString('base64').split('').reverse().join('')}`;
+    const legacyCipher = legacyEncode('Señor España', 'unit-test-secret');
+    expect(cipher.decryptName(legacyCipher)).toBe('Señor España');
+  });
+
+  it('unwraps double-encrypted IDs and safely rejects mismatched keys', () => {
+    const dbl = cipher.doubleEncryptId('EMP-101');
+    expect(cipher.decryptName(dbl)).toBe('EMP-101');
+
+    const wrongKeyCipher = new CipherService('different-secret');
+    expect(wrongKeyCipher.decryptName(dbl)).toBe('[Protected Name]');
   });
 });
 
@@ -191,5 +219,255 @@ describe('ApprovalExecutorRegistry', () => {
     );
     expect(ran).toBe(true);
     expect(() => reg.getHandler('MISSING')).toThrow();
+  });
+});
+
+describe('formatManilaTime', () => {
+  it('converts legacy UTC ISO timestamps into 12-hour Asia/Manila time', () => {
+    expect(formatManilaTime('2026-07-23T05:30:50.750Z')).toBe('1:30 PM');
+    expect(formatManilaTime('2026-07-23T05:39:23.307Z')).toBe('1:39 PM');
+    expect(formatManilaTime('2026-07-23T16:00:00.000Z')).toBe('12:00 AM');
+  });
+
+  it('formats plain 24-hour punch strings without shifting timezones', () => {
+    expect(formatManilaTime('08:00')).toBe('8:00 AM');
+    expect(formatManilaTime('17:00')).toBe('5:00 PM');
+    expect(formatManilaTime('00:00')).toBe('12:00 AM');
+    expect(formatManilaTime('12:15')).toBe('12:15 PM');
+  });
+
+  it('handles blank values and already-formatted strings safely', () => {
+    expect(formatManilaTime(null)).toBe('—');
+    expect(formatManilaTime('')).toBe('—');
+    expect(formatManilaTime('1:30 pm')).toBe('1:30 PM');
+  });
+});
+
+describe('canManageAndLaunchKiosk', () => {
+  it('allows Manager and above including Finance and Head Finance', () => {
+    for (const role of ['Admin', 'HR', 'Finance', 'Head Finance', 'Manager', 'Floor Manager', 'Supervisor']) {
+      expect(canManageAndLaunchKiosk(role)).toBe(true);
+    }
+    for (const role of ['Barista', 'Counter', 'Kitchen', 'Dining', 'Housekeeper', 'Logistics']) {
+      expect(canManageAndLaunchKiosk(role)).toBe(false);
+    }
+  });
+});
+
+describe('GeofenceHelper', () => {
+  it('validates lat, lng, and radius bounds', () => {
+    expect(validateCoordinates(14.5648, 120.9932, DEFAULT_GEOFENCE_RADIUS_M).valid).toBe(true);
+    expect(validateCoordinates(95, 120.9932, 20).valid).toBe(false);
+    expect(validateCoordinates(14.5648, 200, 20).valid).toBe(false);
+    expect(validateCoordinates(14.5648, 120.9932, 2).valid).toBe(false);
+  });
+
+  it('computes distance and caps GPS accuracy buffer at 30m', () => {
+    expect(haversineDistanceMeters(14.5648, 120.9932, 14.5648, 120.9932)).toBe(0);
+
+    const inside = evaluateGeofence({
+      branchLat: 14.5648, branchLng: 120.9932, baseRadiusMeters: 20,
+      userLat: 14.5649, userLng: 120.9932, accuracyMeters: 10
+    });
+    expect(inside.inside).toBe(true);
+    expect(inside.effectiveRadiusMeters).toBe(30);
+
+    const capped = evaluateGeofence({
+      branchLat: 14.5648, branchLng: 120.9932, baseRadiusMeters: 20,
+      userLat: 14.566, userLng: 120.9932, accuracyMeters: 200
+    });
+    expect(capped.effectiveRadiusMeters).toBe(50);
+    expect(capped.inside).toBe(false);
+  });
+});
+
+describe('AutoScheduleEngine & PDF blueprints', () => {
+  const cipher = new CipherService('blueprint-test-key');
+  const seed = createSeedDatabase(cipher);
+  const engine = new AutoScheduleEngine(new ShiftRuleValidator());
+
+  const mkStaff = (emp_id: string, role: string, over: Partial<Staff> = {}): Staff => ({
+    emp_id, name: emp_id, role, secondary_roles: [], branch: 'Calle Taft',
+    pay_type: 'Hourly', rate: 80.63, allowance: 0, type: 'Regular',
+    availability: {}, pto_balance: 5, manager_id: null, restriction: 'None',
+    hire_date: null, reference_photo: null, security_question: null,
+    trusted_devices: [], is_setup_complete: true, is_locked: false,
+    strikes: 0, hustle_badges: 0, account_status: 'Active',
+    ...over
+  });
+
+  it('ships complete PDF shift blueprints for Taft, Tagaytay, and Dapitan', () => {
+    const count = (branch: string, mode: 'REGULAR' | 'PEAK' | 'LOW_TRAFFIC') =>
+      seed.branch_shift_templates.filter((t) => t.branch === branch && t.day_mode === mode).length;
+
+    expect(count('Calle Taft', 'REGULAR')).toBe(4);
+    expect(count('Calle Taft', 'PEAK')).toBe(5);
+    expect(count('Calle Tagaytay', 'REGULAR')).toBe(7);
+    expect(count('Calle Tagaytay', 'PEAK')).toBe(8);
+    expect(count('Calle Dapitan', 'REGULAR')).toBe(4);
+    expect(count('Calle Dapitan', 'LOW_TRAFFIC')).toBe(3);
+
+    const parking = seed.branch_shift_templates.find(
+      (t) => t.branch === 'Calle Tagaytay' && t.day_mode === 'PEAK' && t.shift_name === 'Parking'
+    );
+    expect(parking?.critical_roles['Parking Attendant']).toBe(3);
+  });
+
+  it('auto-resolves REGULAR, PEAK, and LOW_TRAFFIC modes with safe REGULAR fallback', () => {
+    const taft = seed.locations.find((l) => l.name === 'Calle Taft')!;
+    const dapitan = seed.locations.find((l) => l.name === 'Calle Dapitan')!;
+    const espana = seed.locations.find((l) => l.name === 'Calle España')!;
+    const holidays: Holiday[] = [{ id: 'H1', date: '2026-12-25', name: 'Christmas Day', type: 'Regular' }];
+
+    expect(resolveDayMode({ location: taft, date: '2026-12-21', holidays, templates: seed.branch_shift_templates }).dayMode).toBe('REGULAR'); // Mon
+    expect(resolveDayMode({ location: taft, date: '2026-12-25', holidays, templates: seed.branch_shift_templates }).dayMode).toBe('PEAK'); // Fri (no LOW_TRAFFIC tpl)
+    expect(resolveDayMode({ location: dapitan, date: '2026-12-25', holidays, templates: seed.branch_shift_templates }).dayMode).toBe('LOW_TRAFFIC');
+    expect(resolveDayMode({ location: dapitan, date: '2026-12-26', holidays, templates: seed.branch_shift_templates }).dayMode).toBe('REGULAR');
+    expect(resolveDayMode({ location: espana, date: '2026-12-26', holidays, templates: seed.branch_shift_templates }).dayMode).toBe('REGULAR');
+  });
+
+  it('supports 7-day and 30-day ranges, modeOverrides, exclusion rules, primary preference, and fairness', () => {
+    const singleTpl: BranchShiftTemplate[] = [
+      {
+        id: 'test-reg', branch: 'Calle Taft', shift_name: 'Opening',
+        start_time: '08:00', end_time: '17:00', day_mode: 'REGULAR',
+        critical_roles: { Barista: 1 }, buffer_roles: { Any: 1 }, is_active: true
+      },
+      {
+        id: 'test-peak', branch: 'Calle Taft', shift_name: 'Peak Open',
+        start_time: '08:00', end_time: '17:00', day_mode: 'PEAK',
+        critical_roles: { Barista: 2 }, buffer_roles: {}, is_active: true
+      }
+    ];
+    const pool: Staff[] = [
+      mkStaff('B1', 'Barista'),
+      mkStaff('B2', 'Barista'),
+      mkStaff('B3', 'Barista', { account_status: 'Suspended' }),
+      mkStaff('B4', 'Barista', { is_locked: true }),
+      mkStaff('C1', 'Counter', { secondary_roles: ['Barista'] })
+    ];
+    const taft = seed.locations.find((l) => l.name === 'Calle Taft')!;
+
+    const week = engine.generateRange({
+      location: taft,
+      startDate: '2026-12-21',
+      numDays: 7,
+      templates: singleTpl,
+      staffPool: pool,
+      existingShifts: [],
+      approvedLeaves: [],
+      holidays: [],
+      modeOverrides: { '2026-12-21': 'PEAK' }
+    });
+
+    expect(week.days).toHaveLength(7);
+    expect(week.days[0].dayMode).toBe('PEAK');
+    expect(week.days[1].dayMode).toBe('REGULAR');
+    expect(week.shifts.some((s) => s.emp_id === 'B3' || s.emp_id === 'B4')).toBe(false);
+
+    // Primary Barista shifts must go to B1/B2 before secondary-role C1
+    const day0Baristas = week.days[0].shifts.filter((s) => s.role === 'Barista').map((s) => s.emp_id);
+    expect(day0Baristas).toEqual(['B1', 'B2']);
+
+    // Flexible 'Any' buffer slot on regular days picks C1
+    expect(week.days[1].shifts.some((s) => s.emp_id === 'C1')).toBe(true);
+
+    // 30-day generation returns 30 days cleanly and balances shifts across B1 and B2
+    const month = engine.generateRange({
+      location: taft,
+      startDate: '2026-12-01',
+      numDays: 30,
+      templates: singleTpl,
+      staffPool: pool,
+      existingShifts: [],
+      approvedLeaves: [],
+      holidays: []
+    });
+    expect(month.days).toHaveLength(30);
+    const b1Count = month.shifts.filter((s) => s.emp_id === 'B1').length;
+    const b2Count = month.shifts.filter((s) => s.emp_id === 'B2').length;
+    expect(Math.abs(b1Count - b2Count)).toBeLessThanOrEqual(2);
+  });
+
+  it('fills Dapitan flexible Any slot and excludes missing roles with clear reasons', () => {
+    const dapitan = seed.locations.find((l) => l.name === 'Calle Dapitan')!;
+    const pool: Staff[] = [
+      mkStaff('DM1', 'Manager', { branch: 'Calle Dapitan' }),
+      mkStaff('DB1', 'Barista', { branch: 'Calle Dapitan' }),
+      mkStaff('DK1', 'Kitchen', { branch: 'Calle Dapitan' }),
+      mkStaff('DC1', 'Counter', { branch: 'Calle Dapitan' }),
+      mkStaff('DF1', 'Dining', { branch: 'Calle Dapitan' })
+    ];
+    const day = engine.generateDay({
+      branch: dapitan.name,
+      date: '2026-12-21',
+      dayMode: 'REGULAR',
+      templates: seed.branch_shift_templates,
+      staffPool: pool,
+      existingShifts: [],
+      approvedLeaves: []
+    });
+    expect(day.shifts.some((s) => s.emp_id === 'DF1' && s.start_time === '15:00')).toBe(true);
+    expect(day.unfilledSlots.length).toBeGreaterThan(0);
+    expect(day.unfilledSlots[0].reason.length).toBeGreaterThan(5);
+  });
+});
+
+describe('Device info parser & login_events seed', () => {
+  it('parses Android Chrome, iPad Safari, and Chromebook user agents cleanly', () => {
+    expect(parseDeviceInfo('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/130.0.0.0 Mobile Safari/537.36').deviceLabel).toBe('Android · Chrome');
+    expect(parseDeviceInfo('Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Safari/604.1').deviceLabel).toBe('iPad · Safari');
+    expect(parseDeviceInfo('Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36').deviceLabel).toBe('Chromebook · Chrome');
+    expect(todayManilaIso(new Date('2026-12-25T16:30:00.000Z'))).toBe('2026-12-26');
+  });
+
+  it('seeds demo login_events covering Finance, Manager, and Store staff', () => {
+    const cipher = new CipherService('login-seed-key');
+    const seed = createSeedDatabase(cipher);
+    expect(seed.login_events.length).toBeGreaterThanOrEqual(4);
+    expect(seed.login_events.some((e) => e.role === 'Head Finance')).toBe(true);
+  });
+});
+
+describe('TestRosterSeed & live-scale auto-scheduling', () => {
+  it('builds prefixed TEST- rosters with no auth credentials and schedules Taft/Dapitan/Tagaytay PDF patterns', async () => {
+    const cipher = new CipherService('roster-test-key');
+    const seed = createSeedDatabase(cipher);
+    const engine = new AutoScheduleEngine(new ShiftRuleValidator());
+    const enc = async (plain: string) => cipher.encryptName(plain);
+
+    const taftRoster = await buildTestStaffRows('Calle Taft', 80.63, enc);
+    expect(taftRoster.length).toBe(19);
+    expect(taftRoster.every((s) => isTestStaffId(s.emp_id) && !s.is_setup_complete)).toBe(true);
+
+    const dapitanRoster = await buildTestStaffRows('Calle Dapitan', 80.63, enc);
+    const tagaytayRoster = await buildTestStaffRows('Calle Tagaytay', 65, enc);
+
+    const taftLoc = seed.locations.find((l) => l.name === 'Calle Taft')!;
+    const dapLoc = seed.locations.find((l) => l.name === 'Calle Dapitan')!;
+    const tagLoc = seed.locations.find((l) => l.name === 'Calle Tagaytay')!;
+
+    const taftPeak = engine.generateRange({
+      location: taftLoc, startDate: '2026-12-25', numDays: 1,
+      templates: seed.branch_shift_templates, staffPool: taftRoster,
+      existingShifts: [], approvedLeaves: [], holidays: []
+    });
+    expect(taftPeak.days[0].dayMode).toBe('PEAK');
+    expect(taftPeak.shifts.length).toBe(17);
+
+    const dapReg = engine.generateRange({
+      location: dapLoc, startDate: '2026-12-21', numDays: 1,
+      templates: seed.branch_shift_templates, staffPool: dapitanRoster,
+      existingShifts: [], approvedLeaves: [], holidays: []
+    });
+    expect(dapReg.shifts.length).toBe(8);
+
+    const tagPeak = engine.generateRange({
+      location: tagLoc, startDate: '2026-12-26', numDays: 1,
+      templates: seed.branch_shift_templates, staffPool: tagaytayRoster,
+      existingShifts: [], approvedLeaves: [], holidays: []
+    });
+    expect(tagPeak.days[0].dayMode).toBe('PEAK');
+    expect(tagPeak.shifts.filter((s) => s.role === 'Parking Attendant')).toHaveLength(3);
   });
 });

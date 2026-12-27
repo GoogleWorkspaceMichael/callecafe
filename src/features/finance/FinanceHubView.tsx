@@ -6,31 +6,39 @@ import Swal from 'sweetalert2';
 import { cipherService, repos } from '../../di/container';
 import type { SalesRecord, Timesheet } from '../../types/database.types';
 import { PayslipModal } from '../../components/PayslipModal';
+import { TableAccessBanner, extractLoadErrorMessage } from '../../components/TableAccessBanner';
+import { ActivitySummaryStrip } from '../../components/ActivitySummaryStrip';
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, Tooltip, Legend);
 
-export const FinanceHubView: React.FC = () => {
+export const FinanceHubView: React.FC<{ onOpenMonitor?: () => void }> = ({ onOpenMonitor }) => {
   const [timesheets, setTimesheets] = useState<Timesheet[]>([]);
   const [sales, setSales] = useState<SalesRecord[]>([]);
   const [selectedSlip, setSelectedSlip] = useState<Timesheet | null>(null);
+  const [loadErrors, setLoadErrors] = useState<string[]>([]);
 
   const load = async () => {
-    const [ts, s] = await Promise.all([repos.timesheets.list(), repos.sales.list()]);
-    setTimesheets(ts);
-    setSales(s);
+    const [tsRes, sRes] = await Promise.allSettled([repos.timesheets.list(), repos.sales.list()]);
+    const errors: string[] = [];
+    if (tsRes.status === 'fulfilled') setTimesheets(tsRes.value);
+    else errors.push(extractLoadErrorMessage('timesheets', tsRes.reason));
+    if (sRes.status === 'fulfilled') setSales(sRes.value);
+    else errors.push(extractLoadErrorMessage('sales_data', sRes.reason));
+    setLoadErrors(errors);
   };
 
   useEffect(() => { load(); }, []);
 
-  const totalRevenue = sales.reduce((a, b) => a + b.revenue, 0);
-  const totalPayroll = timesheets.reduce((a, b) => a + b.gross_pay, 0);
-  const totalPerDiem = timesheets.reduce((a, b) => a + b.deployment_allowance, 0);
+  const totalRevenue = sales.reduce((a, b) => a + Number(b.revenue ?? 0), 0);
+  const totalPayroll = timesheets.reduce((a, b) => a + Number(b.gross_pay ?? 0), 0);
+  const totalPerDiem = timesheets.reduce((a, b) => a + Number(b.deployment_allowance ?? 0), 0);
   const pendingCount = timesheets.filter((t) => !t.is_paid).length;
 
-  // True Cost-Center P&L grouped by worked_branch
-  const branchSet = Array.from(new Set([...sales.map((s) => s.branch), ...timesheets.map((t) => t.worked_branch)]));
-  const salesByBranch = branchSet.map((b) => sales.filter((s) => s.branch === b).reduce((a, x) => a + x.revenue, 0));
-  const laborByBranch = branchSet.map((b) => timesheets.filter((t) => t.worked_branch === b).reduce((a, x) => a + x.gross_pay, 0));
+  // True Cost-Center P&L grouped by worked_branch (fallback for legacy rows with null branch)
+  const branchKey = (value?: string | null) => value?.trim() || 'Unassigned';
+  const branchSet = Array.from(new Set([...sales.map((s) => branchKey(s.branch)), ...timesheets.map((t) => branchKey(t.worked_branch))]));
+  const salesByBranch = branchSet.map((b) => sales.filter((s) => branchKey(s.branch) === b).reduce((a, x) => a + Number(x.revenue ?? 0), 0));
+  const laborByBranch = branchSet.map((b) => timesheets.filter((t) => branchKey(t.worked_branch) === b).reduce((a, x) => a + Number(x.gross_pay ?? 0), 0));
 
   const requestCutoff = async () => {
     await repos.approvals.insert({
@@ -49,6 +57,8 @@ export const FinanceHubView: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      <TableAccessBanner errors={loadErrors} onRetry={load} />
+      <ActivitySummaryStrip onOpenMonitor={onOpenMonitor} title="Today’s Login & Branch Activity" />
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <div className="coffee-card p-5"><p className="text-xs font-semibold uppercase tracking-wider text-roast/60">POS Revenue</p><p className="mt-1 font-heading text-2xl font-black tabular-nums">₱{totalRevenue.toLocaleString('en-PH')}</p></div>
         <div className="coffee-card p-5"><p className="text-xs font-semibold uppercase tracking-wider text-roast/60">Labor Cost (worked_branch)</p><p className="mt-1 font-heading text-2xl font-black tabular-nums">₱{totalPayroll.toLocaleString('en-PH', { minimumFractionDigits: 2 })}</p></div>
@@ -64,7 +74,7 @@ export const FinanceHubView: React.FC = () => {
         <div className="h-72">
           <Bar
             data={{
-              labels: branchSet.map((b) => b.replace('Calle ', '')),
+              labels: branchSet.map((b) => b.replace(/^Calle\s+/i, '')),
               datasets: [
                 { label: 'POS Revenue (₱)', data: salesByBranch, backgroundColor: '#1C0F0A', borderRadius: 10 },
                 { label: 'Labor Cost (₱)', data: laborByBranch, backgroundColor: '#C67C4E', borderRadius: 10 }
@@ -94,10 +104,10 @@ export const FinanceHubView: React.FC = () => {
                 <tr key={ts.id} className="border-b border-stone-100 last:border-none">
                   <td className="py-3 pr-4 tabular-nums">{ts.date}</td>
                   <td className="py-3 pr-4 font-semibold">{cipherService.decryptName(ts.employee_name)}</td>
-                  <td className="py-3 pr-4">{ts.worked_branch}</td>
-                  <td className="py-3 pr-4 tabular-nums">₱{ts.base_rate.toFixed(2)}</td>
-                  <td className="py-3 pr-4 tabular-nums text-caramel font-semibold">₱{ts.deployment_allowance.toFixed(2)}</td>
-                  <td className="py-3 pr-4 font-bold tabular-nums">₱{ts.net_pay.toFixed(2)}</td>
+                  <td className="py-3 pr-4">{branchKey(ts.worked_branch)}</td>
+                  <td className="py-3 pr-4 tabular-nums">₱{Number(ts.base_rate ?? 0).toFixed(2)}</td>
+                  <td className="py-3 pr-4 tabular-nums text-caramel font-semibold">₱{Number(ts.deployment_allowance ?? 0).toFixed(2)}</td>
+                  <td className="py-3 pr-4 font-bold tabular-nums">₱{Number(ts.net_pay ?? 0).toFixed(2)}</td>
                   <td className="py-3">
                     <button type="button" onClick={() => setSelectedSlip(ts)} className="inline-flex items-center gap-1 rounded-xl bg-latte px-3 py-1.5 text-xs font-semibold text-espresso hover:bg-caramel hover:text-white transition-colors">
                       <FileText className="h-3.5 w-3.5" /> PDF
