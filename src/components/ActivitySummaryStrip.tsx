@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, RefreshCw } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { canViewDeviceLogins } from '../config/constants';
 import { repos } from '../di/container';
 import { todayManilaIso } from '../core/utils/deviceInfo';
 import type { LoginEvent, ShiftLog } from '../types/database.types';
@@ -10,13 +12,15 @@ interface ActivitySummaryStripProps {
 }
 
 /**
- * Compact 1-row live activity strip for HR Hub and Finance Hub so neither
- * dashboard becomes overcrowded while keeping branch monitoring one click away.
+ * Compact 1-row live activity strip for HR Hub and Finance Hub.
+ * Device login counts are visible to Admin only; HR/Finance see shift punch counts.
  */
 export const ActivitySummaryStrip: React.FC<ActivitySummaryStripProps> = ({
   onOpenMonitor,
   title = 'Today’s Branch Activity'
 }) => {
+  const { user } = useAuth();
+  const isAdmin = canViewDeviceLogins(user?.role);
   const [loginEvents, setLoginEvents] = useState<LoginEvent[]>([]);
   const [shiftLogs, setShiftLogs] = useState<ShiftLog[]>([]);
   const [loading, setLoading] = useState(true);
@@ -25,14 +29,19 @@ export const ActivitySummaryStrip: React.FC<ActivitySummaryStripProps> = ({
   const load = async () => {
     setLoading(true);
     const [lRes, sRes] = await Promise.allSettled([
-      repos.loginEvents.list(),
+      isAdmin ? repos.loginEvents.list() : Promise.resolve([] as LoginEvent[]),
       repos.shiftLogs.list()
     ]);
-    if (lRes.status === 'fulfilled') {
-      setLoginEvents(lRes.value);
-      setLoginTableMissing(false);
+    if (isAdmin) {
+      if (lRes.status === 'fulfilled') {
+        setLoginEvents(lRes.value);
+        setLoginTableMissing(false);
+      } else {
+        setLoginTableMissing(true);
+      }
     } else {
-      setLoginTableMissing(true);
+      setLoginEvents([]);
+      setLoginTableMissing(false);
     }
     if (sRes.status === 'fulfilled') {
       setShiftLogs(sRes.value);
@@ -42,12 +51,12 @@ export const ActivitySummaryStrip: React.FC<ActivitySummaryStripProps> = ({
 
   useEffect(() => {
     load();
-  }, []);
+  }, [isAdmin]);
 
   const today = todayManilaIso();
-  const todayLogins = loginEvents.filter(
-    (e) => e.event_date === today && e.event_type === 'LOGIN'
-  );
+  const todayLogins = isAdmin
+    ? loginEvents.filter((e) => e.event_date === today && e.event_type === 'LOGIN')
+    : [];
   const uniqueLoggedInUsers = new Set(todayLogins.map((e) => e.emp_id)).size;
   const activeBranches = new Set([
     ...todayLogins.map((e) => e.branch),
@@ -65,11 +74,15 @@ export const ActivitySummaryStrip: React.FC<ActivitySummaryStripProps> = ({
           <div className="mt-1.5 h-5 w-64 rounded bg-latte/70 animate-pulse" />
         ) : (
           <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-espresso tabular-nums">
-            <span>
-              <strong className="font-heading font-bold">{loginTableMissing ? '—' : uniqueLoggedInUsers}</strong>{' '}
-              <span className="text-roast/70">logged in today</span>
-            </span>
-            <span className="text-stone-300" aria-hidden="true">·</span>
+            {isAdmin && (
+              <>
+                <span>
+                  <strong className="font-heading font-bold">{loginTableMissing ? '—' : uniqueLoggedInUsers}</strong>{' '}
+                  <span className="text-roast/70">logged in today</span>
+                </span>
+                <span className="text-stone-300" aria-hidden="true">·</span>
+              </>
+            )}
             <span>
               <strong className="font-heading font-bold">{activeBranches}</strong>{' '}
               <span className="text-roast/70">active branches</span>
@@ -86,7 +99,7 @@ export const ActivitySummaryStrip: React.FC<ActivitySummaryStripProps> = ({
             </span>
           </div>
         )}
-        {loginTableMissing && !loading && (
+        {isAdmin && loginTableMissing && !loading && (
           <p className="mt-1 text-xs text-amber-800">
             Run the Supabase SQL update to start capturing app login events.
           </p>

@@ -1,6 +1,10 @@
 export const STORE_ROLES = [
   'Manager',
   'Floor Manager',
+  'Trainee Manager',
+  'OIC',
+  'Head Barista',
+  'Head Chef',
   'Counter',
   'Barista',
   'Kitchen',
@@ -34,6 +38,14 @@ export const MANAGER_PLUS_ROLES = [
 
 export function canManageAndLaunchKiosk(role: string): boolean {
   return (MANAGER_PLUS_ROLES as readonly string[]).includes(role);
+}
+
+export function canViewDeviceLogins(role: string | null | undefined): boolean {
+  return role === 'Admin';
+}
+
+export function canManageHolidays(role: string | null | undefined): boolean {
+  return Boolean(role && ['Admin', 'HR', 'Finance', 'Head Finance'].includes(role));
 }
 
 export type RegionCode = 'NCR' | 'IVA_CAVITE' | 'IVA_RIZAL' | 'CAR_BAGUIO';
@@ -72,6 +84,7 @@ export const PAYROLL_CONSTANTS = {
   ND_START_HOUR: 22,
   ND_END_HOUR: 6,
   OT_MULTIPLIER: 1.25,
+  HOLIDAY_OT_MULTIPLIER: 1.30,
   OT_MAX_HOURS: 2.0,
   SSS_RATE: 0.045,
   PHIC_RATE: 0.025,
@@ -79,10 +92,31 @@ export const PAYROLL_CONSTANTS = {
   REGULAR_HOLIDAY_MULT: 2.0,
   SPECIAL_HOLIDAY_MULT: 1.3,
   STRIKES_TO_SUSPEND: 3,
+  REGULAR_WEEKLY_SHIFT_CAP: 6,
   PART_TIME_WEEKLY_SHIFT_CAP: 5,
   MIN_REST_HOURS_BETWEEN_SHIFTS: 10,
   FLEXI_ADVANCE_DAYS: 7
 } as const;
+
+export const WEEKDAYS = [
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+  'Sunday'
+] as const;
+
+export const SCHEDULE_REQUEST_OPTIONS = [
+  'Morning',
+  'Mid',
+  'Closing',
+  'Overnight',
+  'Rest Day'
+] as const;
+
+export type ScheduleRequestPreference = (typeof SCHEDULE_REQUEST_OPTIONS)[number];
 
 export const APPROVAL_ACTIONS = [
   'STAFF_EDIT',
@@ -95,30 +129,85 @@ export const APPROVAL_ACTIONS = [
   'OT_APPROVE',
   'PAYROLL_CUTOFF',
   'FORGIVE_UNDERTIME',
+  'EARLY_OUT_FULL_PAY',
   'SECURITY_UNLOCK',
   'PUBLISH_SCHEDULE'
 ] as const;
 
 export type ApprovalActionType = (typeof APPROVAL_ACTIONS)[number];
 
+export type ApprovalLane = 'scheduling' | 'finance' | 'hr' | 'general';
+
+export const APPROVAL_LANE_META: Record<ApprovalLane, { label: string; description: string }> = {
+  scheduling: {
+    label: 'Scheduling',
+    description: 'Branch shift schedule drafts, shift adjustments, and co-signed publishing.'
+  },
+  finance: {
+    label: 'Finance',
+    description: 'Payroll cutoffs, overtime approvals, early-logout full-pay waivers, and undertime forgiveness.'
+  },
+  hr: {
+    label: 'HR',
+    description: 'Staff onboarding edits, terminations, security unlocks, early-logout full-pay waivers, punch invalidations, leaves, and holidays.'
+  },
+  general: {
+    label: 'General / Management',
+    description: 'Executive cross-lane overview across all active approval queues.'
+  }
+};
+
+export function approvalLaneForAction(actionType: string): ApprovalLane {
+  if (['PUBLISH_SCHEDULE', 'SHIFT_ADJUST'].includes(actionType)) {
+    return 'scheduling';
+  }
+  if (['PAYROLL_CUTOFF', 'OT_APPROVE', 'FORGIVE_UNDERTIME', 'EARLY_OUT_FULL_PAY'].includes(actionType)) {
+    return 'finance';
+  }
+  if (['STAFF_EDIT', 'STAFF_TERMINATE', 'SECURITY_UNLOCK', 'SHIFT_INVALIDATE', 'LEAVE_ACTION', 'MASS_LEAVE_ACTION', 'ADD_HOLIDAY'].includes(actionType)) {
+    return 'hr';
+  }
+  return 'general';
+}
+
+/** Returns all department lanes where an approval action should appear (EARLY_OUT_FULL_PAY appears in BOTH Finance & HR). */
+export function approvalLanesForAction(actionType: string): ApprovalLane[] {
+  if (actionType === 'EARLY_OUT_FULL_PAY') {
+    return ['finance', 'hr'];
+  }
+  return [approvalLaneForAction(actionType)];
+}
+
+export function getAccessibleApprovalLanes(role: string | null | undefined): ApprovalLane[] {
+  if (!role) return [];
+  if (role === 'Admin') return ['scheduling', 'finance', 'hr', 'general'];
+  if (role === 'Finance' || role === 'Head Finance') return ['finance', 'scheduling'];
+  if (role === 'HR') return ['hr', 'scheduling'];
+  if (role === 'Manager' || role === 'Floor Manager' || role === 'Supervisor') return ['scheduling'];
+  return [];
+}
+
 export function canRoleViewApproval(role: string, actionType: string): boolean {
   if (role === 'Admin') return true;
-  if (role === 'Finance' || role === 'Head Finance') {
-    return ['OT_APPROVE', 'PAYROLL_CUTOFF', 'SHIFT_ADJUST', 'FORGIVE_UNDERTIME', 'PUBLISH_SCHEDULE'].includes(actionType);
+  if (actionType === 'EARLY_OUT_FULL_PAY') {
+    return ['Finance', 'Head Finance', 'HR'].includes(role);
   }
-  if (role === 'HR') {
-    return actionType.startsWith('STAFF_') || actionType.startsWith('SHIFT_') ||
-      ['LEAVE_ACTION', 'MASS_LEAVE_ACTION', 'ADD_HOLIDAY', 'FORGIVE_UNDERTIME', 'PUBLISH_SCHEDULE', 'SECURITY_UNLOCK'].includes(actionType);
+  const lane = approvalLaneForAction(actionType);
+  if (lane === 'finance') {
+    return role === 'Finance' || role === 'Head Finance';
   }
-  if (role === 'Manager') {
-    return ['PUBLISH_SCHEDULE', 'LEAVE_ACTION'].includes(actionType);
+  if (lane === 'hr') {
+    return role === 'HR';
   }
-  if (role === 'Supervisor') {
-    return actionType === 'PUBLISH_SCHEDULE';
+  if (lane === 'scheduling') {
+    if (actionType === 'PUBLISH_SCHEDULE') {
+      return (MANAGER_PLUS_ROLES as readonly string[]).includes(role);
+    }
+    return ['HR', 'Supervisor', 'Manager', 'Floor Manager'].includes(role);
   }
   return false;
 }
 
-export function requiredSignaturesFor(actionType: string): number {
-  return actionType === 'PUBLISH_SCHEDULE' ? 3 : 2;
+export function requiredSignaturesFor(_actionType: string): number {
+  return 2;
 }

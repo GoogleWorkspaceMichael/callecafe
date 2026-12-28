@@ -31,6 +31,7 @@ interface AuthContextValue {
   lookupRecoveryAccount: (identifier: string) => Promise<RecoveryLookupResult>;
   resetPasswordWithSecurityAnswer: (empId: string, answer: string, newPassword: string) => Promise<{ ok: boolean; locked?: boolean; remainingAttempts?: number; message?: string }>;
   requestSecurityUnlock: (empId: string) => Promise<{ ok: boolean; message: string }>;
+  updateReferencePhoto: (photoDataUrl: string) => Promise<void>;
   refreshUser: () => Promise<void>;
   logout: () => void;
 }
@@ -348,6 +349,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const updateReferencePhoto: AuthContextValue['updateReferencePhoto'] = async (photoDataUrl) => {
+    if (!user) throw new Error('You must be signed in to update your reference photo.');
+    if (!photoDataUrl.startsWith('data:image/')) {
+      throw new Error('Please capture or upload a valid image.');
+    }
+
+    if (!ENV.IS_DEMO_MODE && supabaseClient && photoStorage) {
+      const photoPath = await photoStorage.uploadDataUrl(
+        'verification_photos',
+        `${user.emp_id}-reference-${Date.now()}.jpg`,
+        photoDataUrl
+      );
+      await cipherService.saveReferencePhoto(photoPath);
+      await refreshUser();
+      return;
+    }
+
+    const res = await repos.staff.update('emp_id', user.emp_id, {
+      reference_photo: photoDataUrl
+    });
+    if (!res.success) {
+      throw new Error(res.error ?? 'Could not save reference photo.');
+    }
+    setUser((prev) => (prev ? { ...prev, reference_photo: photoDataUrl } : prev));
+  };
+
   const requestSecurityUnlock: AuthContextValue['requestSecurityUnlock'] = async (empId) => {
     const cleanId = empId.trim().toUpperCase();
     if (!ENV.IS_DEMO_MODE && supabaseClient) {
@@ -518,6 +545,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         lookupRecoveryAccount,
         resetPasswordWithSecurityAnswer,
         requestSecurityUnlock,
+        updateReferencePhoto,
         refreshUser,
         logout
       }}

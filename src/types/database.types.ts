@@ -49,6 +49,9 @@ export interface Staff {
   manager_id: string | null;
   restriction: string; // Weekly mandatory rest day, e.g. 'Sunday' or 'None'
   hire_date: string | null;
+  sss_number?: string | null;
+  philhealth_number?: string | null;
+  pagibig_number?: string | null;
   auth_user_id?: string | null;
   /** Demo mode only. Live passwords live in Supabase Auth, never on this row. */
   password_hash?: string;
@@ -138,10 +141,10 @@ export interface Holiday {
 export interface LeaveRequest {
   id: string;
   emp_id: string;
-  type: 'Sick' | 'Vacation' | 'Unplanned' | 'Emergency' | 'Flexi-Shift';
+  type: 'Sick' | 'Vacation' | 'Unplanned' | 'Emergency' | 'Flexi-Shift' | 'Schedule Request';
   start_date: string;
   end_date: string;
-  duration: 'Full' | 'Half';
+  duration: 'Full' | 'Half' | 'Morning' | 'Mid' | 'Closing' | 'Overnight' | 'Rest Day';
   reason: string;
   status: 'Pending' | 'Approved' | 'Rejected' | 'Pending Med Cert';
   hr_note: string | null;

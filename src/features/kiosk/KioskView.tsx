@@ -1,46 +1,256 @@
-import React, { useEffect, useState } from 'react';
-import { ArrowLeft, Camera, Delete, MapPin, ShieldCheck } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { ArrowLeft, Camera, Copy, Download, MapPin, QrCode, RefreshCw, ShieldCheck, UserCheck, X } from 'lucide-react';
 import Swal from 'sweetalert2';
-import { cipherService, disciplinarySweeper, geolocationService, repos } from '../../di/container';
-import { todayIso } from '../../core/data/DemoDataStore';
-import type { Location, ShiftLog } from '../../types/database.types';
+import { useAuth } from '../../context/AuthContext';
+import { cipherService, geolocationService, repos } from '../../di/container';
+import { nowManilaHHMM, todayManilaIso } from '../../core/utils/deviceInfo';
+import {
+  buildDailyPunchPlan,
+  buildEarlyOutFullPayApprovalRecord,
+  checkStorePunchGeofence,
+  findDailyShiftLog,
+  formatKioskHrNote,
+  punchRequiresGps,
+  punchRequiresPhoto,
+  type PunchAction
+} from '../../domain/attendance/ShiftLogHelper';
+import {
+  buildDailyBranchFloorStatus,
+  evaluateEarlyTimeOut,
+  evaluateTimeInCutoff,
+  filterKioskOperationalRows,
+  type EarlyTimeOutEvaluation,
+  type KioskOperationalStatusKey
+} from '../../domain/attendance/DailyFloorStatusHelper';
+import {
+  BRANCH_QR_ROTATION_MINUTES,
+  buildBranchQrPayload,
+  formatQrCountdown,
+  getBranchQrSecondsRemaining,
+  getBranchQrWindowIndex,
+  verifyEmployeeQrPayload
+} from '../../domain/attendance/QrAttendanceHelper';
+import { DEFAULT_GEOFENCE_RADIUS_M } from '../../domain/attendance/GeofenceHelper';
+import type { LeaveRequest, Location, Shift, ShiftLog, Staff } from '../../types/database.types';
 import { CameraCaptureModal } from '../../components/CameraCaptureModal';
+import { EarlyLogoutModal } from '../../components/EarlyLogoutModal';
+import {
+  KioskManagerOverrideModal,
+  type ManagerOverrideSelection
+} from '../../components/KioskManagerOverrideModal';
+import { PunchStatusToast, type PunchToastState } from '../../components/PunchStatusToast';
+import { QrCodeImage } from '../../components/QrCodeImage';
+import { QrScannerModal } from '../../components/QrScannerModal';
 import { TableAccessBanner, extractLoadErrorMessage } from '../../components/TableAccessBanner';
 import { formatManilaTime } from '../../core/utils/timeFormat';
 import { CalleCafeLogo } from '../../components/CalleCafeLogo';
 
+type KioskBoardFilter = 'ALL' | KioskOperationalStatusKey;
+
+interface VerifiedKioskSubject {
+  staff: Staff;
+  displayName: string;
+  method: 'EMPLOYEE_QR' | 'MANAGER_OVERRIDE';
+  overrideByName?: string;
+  overrideByRole?: string;
+}
+
+const KIOSK_FILTER_TABS: ReadonlyArray<{ key: KioskBoardFilter; label: string }> = [
+  { key: 'ALL', label: 'All' },
+  { key: 'ON_BREAK', label: 'On Break' },
+  { key: 'BREAK_IN', label: 'Break In' },
+  { key: 'TIMED_OUT', label: 'Out' },
+  { key: 'LATE', label: 'Late' },
+  { key: 'NO_SHOW', label: 'No-Show' },
+  { key: 'REST_DAY', label: 'Rest Day' }
+];
+
+function kioskStatusAccent(status: KioskOperationalStatusKey): string {
+  switch (status) {
+    case 'BREAK_IN':
+      return 'text-emerald-300';
+    case 'ON_BREAK':
+    case 'LATE':
+      return 'text-amber-300';
+    case 'NO_SHOW':
+      return 'text-red-300';
+    case 'TIMED_OUT':
+      return 'text-sky-300';
+    case 'REST_DAY':
+      return 'text-latte/65';
+  }
+}
+
 export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
+  const { user: sessionUser } = useAuth();
   const [locations, setLocations] = useState<Location[]>([]);
   const [branch, setBranch] = useState('Calle Taft');
-  const [pin, setPin] = useState('');
+  const [verifiedSubject, setVerifiedSubject] = useState<VerifiedKioskSubject | null>(null);
   const [clock, setClock] = useState(() => new Date());
   const [camOpen, setCamOpen] = useState(false);
-  const [pendingAction, setPendingAction] = useState<'TIME_IN' | 'BREAK_START' | 'BREAK_END' | 'TIME_OUT' | null>(null);
-  const [recentLogs, setRecentLogs] = useState<ShiftLog[]>([]);
+  const [empQrScanOpen, setEmpQrScanOpen] = useState(false);
+  const [managerOverrideOpen, setManagerOverrideOpen] = useState(false);
+  const [branchQrDataUrl, setBranchQrDataUrl] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<PunchAction | null>(null);
+  const [pendingSubject, setPendingSubject] = useState<VerifiedKioskSubject | null>(null);
+  const [punchBusy, setPunchBusy] = useState(false);
+  const [punchToast, setPunchToast] = useState<PunchToastState | null>(null);
+  const [earlyOutPrompt, setEarlyOutPrompt] = useState<{
+    subject: VerifiedKioskSubject;
+    evalRes: EarlyTimeOutEvaluation;
+    scheduledStart: string;
+    scheduledEnd: string;
+  } | null>(null);
+  const [pendingEarlyOut, setPendingEarlyOut] = useState<{
+    reason: string;
+    remainingMinutes: number;
+    scheduledStart: string;
+    scheduledEnd: string;
+  } | null>(null);
+  const [allStaff, setAllStaff] = useState<Staff[]>([]);
+  const [allShifts, setAllShifts] = useState<Shift[]>([]);
+  const [allLogs, setAllLogs] = useState<ShiftLog[]>([]);
+  const [allLeaves, setAllLeaves] = useState<LeaveRequest[]>([]);
+  const [boardFilter, setBoardFilter] = useState<KioskBoardFilter>('ALL');
   const [otp, setOtp] = useState('');
   const [loadErrors, setLoadErrors] = useState<string[]>([]);
 
+  const showToast = useCallback((status: PunchToastState['status'], title: string, detail?: string) => {
+    setPunchToast({ id: Date.now() + Math.random(), status, title, detail });
+  }, []);
+  const dismissToast = useCallback(() => setPunchToast(null), []);
+
   const load = async () => {
-    const [locsRes, logsRes] = await Promise.allSettled([repos.locations.list(), repos.shiftLogs.list()]);
+    const [locsRes, logsRes, staffRes, shiftsRes, leavesRes] = await Promise.allSettled([
+      repos.locations.list(),
+      repos.shiftLogs.list(),
+      repos.staff.list(),
+      repos.shifts.list(),
+      repos.leaves.list()
+    ]);
     const errors: string[] = [];
-    if (locsRes.status === 'fulfilled') setLocations(locsRes.value);
-    else errors.push(extractLoadErrorMessage('locations', locsRes.reason));
-    if (logsRes.status === 'fulfilled') setRecentLogs(logsRes.value.slice(0, 6));
-    else errors.push(extractLoadErrorMessage('shift_logs', logsRes.reason));
+    if (locsRes.status === 'fulfilled') {
+      setLocations(locsRes.value);
+      if (locsRes.value.length > 0 && !locsRes.value.some((l) => l.name === branch)) {
+        setBranch(locsRes.value[0].name);
+      }
+    } else {
+      errors.push(extractLoadErrorMessage('locations', locsRes.reason));
+    }
+
+    if (logsRes.status === 'fulfilled') {
+      setAllLogs(logsRes.value);
+    } else {
+      errors.push(extractLoadErrorMessage('shift_logs', logsRes.reason));
+    }
+
+    if (staffRes.status === 'fulfilled') setAllStaff(staffRes.value);
+    if (shiftsRes.status === 'fulfilled') setAllShifts(shiftsRes.value);
+    if (leavesRes.status === 'fulfilled') setAllLeaves(leavesRes.value);
+
     setLoadErrors(errors);
   };
 
   useEffect(() => {
     load();
-    const id = setInterval(() => setClock(new Date()), 1000);
-    return () => clearInterval(id);
+    const secTimer = window.setInterval(() => setClock(new Date()), 1000);
+    const refreshTimer = window.setInterval(() => { void load(); }, 30_000);
+    return () => {
+      window.clearInterval(secTimer);
+      window.clearInterval(refreshTimer);
+    };
   }, []);
 
-  const tapKey = (k: string) => {
-    if (k === 'DEL') setPin((p) => p.slice(0, -1));
-    else if (k === 'CLR') setPin('');
-    else if (pin.length < 6) setPin((p) => p + k);
-  };
+  // Pre-warm device GPS silently when Store Kiosk opens so the very first punch never cold-timeouts indoors
+  useEffect(() => {
+    return geolocationService.startWarmUp();
+  }, []);
+
+  const selectedLocation = locations.find((l) => l.name === branch) ?? null;
+
+  // 20-Minute Rotating Branch QR (auto-updates at every 20-min boundary with zero extra DB writes)
+  const nowMs = clock.getTime();
+  const qrWindowIndex = getBranchQrWindowIndex(nowMs);
+  const qrSecondsRemaining = getBranchQrSecondsRemaining(nowMs);
+  const branchQrPayload = useMemo(
+    () => buildBranchQrPayload(branch, qrWindowIndex * BRANCH_QR_ROTATION_MINUTES * 60 * 1000),
+    [branch, qrWindowIndex]
+  );
+
+  // Privacy-filtered Kiosk branch board (ONLY Rest Day, On Break, Break In, Timed Out, Late, No-Show — no VL/SL)
+  const todayIso = todayManilaIso();
+  const currentHHMM = nowManilaHHMM();
+
+  const kioskBoardRows = useMemo(() => {
+    const { rows } = buildDailyBranchFloorStatus({
+      date: todayIso,
+      nowHHMM: currentHHMM,
+      todayIso,
+      staff: allStaff,
+      shifts: allShifts,
+      shiftLogs: allLogs,
+      leaves: allLeaves,
+      branchFilter: branch
+    });
+    return filterKioskOperationalRows(rows);
+  }, [todayIso, currentHHMM, allStaff, allShifts, allLogs, allLeaves, branch]);
+
+  const kioskCounts = useMemo(() => {
+    const counts: Record<KioskBoardFilter, number> = {
+      ALL: kioskBoardRows.length,
+      ON_BREAK: 0,
+      BREAK_IN: 0,
+      TIMED_OUT: 0,
+      LATE: 0,
+      NO_SHOW: 0,
+      REST_DAY: 0
+    };
+    for (const r of kioskBoardRows) {
+      if (r.status in counts) {
+        counts[r.status as KioskOperationalStatusKey]++;
+      }
+    }
+    return counts;
+  }, [kioskBoardRows]);
+
+  const visibleBoardRows = useMemo(() => {
+    if (boardFilter === 'ALL') return kioskBoardRows;
+    return kioskBoardRows.filter((r) => r.status === boardFilter);
+  }, [kioskBoardRows, boardFilter]);
+
+  // Verified employee's live shift & log status for today
+  const subjectTodayLog = useMemo(() => {
+    if (!verifiedSubject) return null;
+    return findDailyShiftLog(allLogs, verifiedSubject.staff.emp_id, todayIso);
+  }, [verifiedSubject, allLogs, todayIso]);
+
+  const subjectTodayShift = useMemo(() => {
+    if (!verifiedSubject) return null;
+    return (
+      allShifts.find(
+        (s) => s.emp_id === verifiedSubject.staff.emp_id && s.date === todayIso && !s.is_standby
+      ) ?? null
+    );
+  }, [verifiedSubject, allShifts, todayIso]);
+
+  const subjectCutoff = useMemo(() => {
+    if (!subjectTodayShift || subjectTodayLog?.time_in) return null;
+    return evaluateTimeInCutoff(subjectTodayShift.start_time, currentHHMM);
+  }, [subjectTodayShift, subjectTodayLog?.time_in, currentHHMM]);
+
+  const subjectNoShowBlocked = Boolean(subjectCutoff && !subjectCutoff.allowed);
+  const canTimeIn = Boolean(verifiedSubject) && !subjectTodayLog?.time_in && !subjectNoShowBlocked;
+  const canBreakStart = Boolean(
+    verifiedSubject && subjectTodayLog?.time_in && !subjectTodayLog.time_out && !subjectTodayLog.break_start
+  );
+  const canBreakEnd = Boolean(
+    verifiedSubject &&
+      subjectTodayLog?.time_in &&
+      !subjectTodayLog.time_out &&
+      subjectTodayLog.break_start &&
+      !subjectTodayLog.break_end
+  );
+  const canTimeOut = Boolean(verifiedSubject && subjectTodayLog?.time_in && !subjectTodayLog.time_out);
 
   const generateOtp = () => {
     const code = String(Math.floor(100000 + Math.random() * 900000));
@@ -53,98 +263,307 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
     });
   };
 
-  const startPunch = (action: 'TIME_IN' | 'BREAK_START' | 'BREAK_END' | 'TIME_OUT') => {
-    if (!pin) {
-      Swal.fire({ icon: 'warning', title: 'Enter Staff PIN / Digits', text: 'Example: 101 for CC-101 or 005 for CC-005.', confirmButtonColor: '#1C0F0A' });
+  const copyBranchQrCode = async () => {
+    try {
+      await navigator.clipboard.writeText(branchQrPayload);
+      showToast('success', 'Branch QR Code Copied', `Paste in Personal Portal → Scan Branch QR to test ${branch}.`);
+    } catch {
+      showToast('warning', 'Copy Unavailable', branchQrPayload);
+    }
+  };
+
+  const downloadBranchQrImage = () => {
+    if (!branchQrDataUrl) return;
+    const link = document.createElement('a');
+    link.href = branchQrDataUrl;
+    link.download = `CalleCafe_BranchQR_${branch.replace(/\s+/g, '_')}.png`;
+    link.click();
+    showToast('success', 'Branch QR Saved', 'You can upload this PNG in Personal Portal → Scan Branch QR to test.');
+  };
+
+  const findStaffByExactEmpId = (empId: string, pool: Staff[]): Staff | undefined => {
+    const normalized = empId.trim().toUpperCase();
+    if (!normalized) return undefined;
+    return pool.find((s) => s.emp_id.toUpperCase() === normalized);
+  };
+
+  const handleEmployeeQrScan = async (decodedText: string) => {
+    setEmpQrScanOpen(false);
+    const verified = verifyEmployeeQrPayload(decodedText);
+    if (!verified.valid || !verified.empId) {
+      showToast('error', 'Employee QR Invalid', verified.message);
       return;
     }
-    setPendingAction(action);
+
+    let matched = findStaffByExactEmpId(verified.empId, allStaff);
+    if (!matched) {
+      try {
+        const freshStaff = await repos.staff.list();
+        setAllStaff(freshStaff);
+        matched = findStaffByExactEmpId(verified.empId, freshStaff);
+      } catch {
+        // Handled below
+      }
+    }
+
+    if (!matched) {
+      showToast('error', 'Employee Not Found', `No staff record matches Company ID ${verified.empId}.`);
+      return;
+    }
+
+    const displayName = cipherService.decryptName(matched.name);
+    setVerifiedSubject({
+      staff: matched,
+      displayName,
+      method: 'EMPLOYEE_QR'
+    });
+    showToast('success', `ID Verified — ${displayName}`, 'Tap Time In, On Break, Break In, or Time Out below.');
+  };
+
+  const handleManagerOverrideSelect = (selection: ManagerOverrideSelection) => {
+    setManagerOverrideOpen(false);
+    setVerifiedSubject({
+      staff: selection.staff,
+      displayName: selection.displayName,
+      method: 'MANAGER_OVERRIDE',
+      overrideByName: selection.overrideByName,
+      overrideByRole: selection.overrideByRole
+    });
+    showToast(
+      'warning',
+      `Manager Override — ${selection.displayName}`,
+      `Authorized by ${selection.overrideByName}. Select a punch action below.`
+    );
+  };
+
+  const startPunch = (action: PunchAction) => {
+    if (punchBusy) return;
+    if (!verifiedSubject) {
+      showToast('warning', 'Scan Company ID QR First', 'Scan your Company ID QR badge or use Manager Override Lookup.');
+      return;
+    }
+
+    // Check Early Shift Logout (15+ minutes early) before taking Time Out photo
+    if (action === 'TIME_OUT' && subjectTodayShift) {
+      const earlyCheck = evaluateEarlyTimeOut(subjectTodayShift.start_time, subjectTodayShift.end_time, nowManilaHHMM());
+      if (earlyCheck.isEarly) {
+        setEarlyOutPrompt({
+          subject: verifiedSubject,
+          evalRes: earlyCheck,
+          scheduledStart: subjectTodayShift.start_time,
+          scheduledEnd: subjectTodayShift.end_time
+        });
+        return;
+      }
+    }
+
+    setPendingEarlyOut(null);
+    if (punchRequiresPhoto(action)) {
+      setPendingAction(action);
+      setPendingSubject(verifiedSubject);
+      setCamOpen(true);
+      return;
+    }
+    void executeKioskPunch(action, null, verifiedSubject, null);
+  };
+
+  const handleConfirmEarlyOut = (reason: string) => {
+    if (!earlyOutPrompt) return;
+    const { subject, evalRes, scheduledStart, scheduledEnd } = earlyOutPrompt;
+    setEarlyOutPrompt(null);
+    setPendingEarlyOut({
+      reason,
+      remainingMinutes: evalRes.remainingMinutes,
+      scheduledStart,
+      scheduledEnd
+    });
+    setPendingAction('TIME_OUT');
+    setPendingSubject(subject);
     setCamOpen(true);
   };
 
-  const completePunch = async (photo: string) => {
+  const completePunch = (photo: string) => {
+    const action = pendingAction;
+    const targetSubject = pendingSubject ?? verifiedSubject;
+    const earlyOut = pendingEarlyOut;
     setCamOpen(false);
-    if (!pendingAction) return;
+    setPendingAction(null);
+    setPendingSubject(null);
+    setPendingEarlyOut(null);
+    if (!action || !targetSubject) return;
+    void executeKioskPunch(action, photo, targetSubject, earlyOut);
+  };
 
-    const allStaff = await repos.staff.list();
-    const staff = allStaff.find((s) => s.emp_id.endsWith(pin) || s.emp_id === `CC-${pin}`);
-    if (!staff) {
-      await Swal.fire({ icon: 'error', title: 'Staff Not Found', text: `No employee matches PIN ${pin}.`, confirmButtonColor: '#1C0F0A' });
-      setPin('');
-      return;
-    }
+  const executeKioskPunch = async (
+    action: PunchAction,
+    photo: string | null,
+    subject: VerifiedKioskSubject,
+    earlyOut: {
+      reason: string;
+      remainingMinutes: number;
+      scheduledStart: string;
+      scheduledEnd: string;
+    } | null
+  ) => {
+    setPunchBusy(true);
+    const needsGps = punchRequiresGps(action);
+    const { staff, displayName } = subject;
+    const actionLabels: Record<PunchAction, string> = {
+      TIME_IN: 'Time In',
+      BREAK_START: 'On Break',
+      BREAK_END: 'Break In',
+      TIME_OUT: 'Time Out'
+    };
 
-    const displayName = cipherService.decryptName(staff.name);
-    const today = todayIso();
-    const nowTime = `${String(clock.getHours()).padStart(2, '0')}:${String(clock.getMinutes()).padStart(2, '0')}`;
-    const coords = await geolocationService.getCurrentCoordinates();
-    const gps = coords ? `${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)}` : 'GPS unavailable';
+    showToast(
+      'processing',
+      `Processing ${actionLabels[action]} — ${displayName}`,
+      needsGps
+        ? `Verifying ${branch} GPS & saving in the background...`
+        : 'Saving break instantly (no GPS needed on breaks)...'
+    );
 
-    if (pendingAction === 'TIME_IN') {
-      const shifts = await repos.shifts.list();
-      const todayShift = shifts.find((s) => s.emp_id === staff.emp_id && s.date === today);
-      let hrNote = 'Valid';
-      let isInvalidated = false;
+    try {
+      // Parallelize GPS (using pre-warmed fix) + latest logs/shifts
+      const [geoRes, logs, freshShifts] = await Promise.all([
+        needsGps ? geolocationService.getCurrentPositionDetailed() : Promise.resolve(null),
+        repos.shiftLogs.list(),
+        action === 'TIME_IN' ? repos.shifts.list() : Promise.resolve(allShifts)
+      ]);
 
-      if (todayShift) {
-        const check = disciplinarySweeper.evaluateLatePunch(todayShift.start_time, nowTime, false);
-        if (check.isForfeited) {
-          hrNote = check.note;
-          isInvalidated = true;
-          const strikeEval = disciplinarySweeper.applyStrikes(staff.strikes, check.strikeIssued ? 1 : 0);
-          await repos.staff.update('emp_id', staff.emp_id, {
-            strikes: strikeEval.newStrikes,
-            account_status: strikeEval.newStatus
-          });
+      let gpsLabel: string | null = null;
+      if (needsGps && geoRes) {
+        const fence = checkStorePunchGeofence({
+          branchName: branch,
+          location: selectedLocation,
+          coords: geoRes.coords,
+          geoError: geoRes.error
+        });
+        if (!fence.allowed) {
+          showToast('error', fence.title ?? 'Outside Store Area', fence.errorMessage);
+          return;
+        }
+        const methodTag = subject.method === 'MANAGER_OVERRIDE' ? 'Mgr Override' : 'ID QR';
+        gpsLabel = `${fence.gpsLabel ?? 'GPS verified'} · ${methodTag}`;
+      }
+
+      const today = todayManilaIso();
+      const nowTime = nowManilaHHMM();
+      const existingLog = findDailyShiftLog(logs, staff.emp_id, today);
+
+      let baseHrNote = 'Valid';
+
+      // Enforce 15-min late grace period and 30-min No-Show hard login lockout
+      if (action === 'TIME_IN' && !existingLog?.time_in) {
+        const todayShift = freshShifts.find(
+          (s) => s.emp_id === staff.emp_id && s.date === today && !s.is_standby
+        );
+        if (todayShift) {
+          const cutoff = evaluateTimeInCutoff(todayShift.start_time, nowTime);
+          if (!cutoff.allowed) {
+            showToast(
+              'error',
+              `Time In Blocked — ${displayName}`,
+              `Scheduled ${formatManilaTime(todayShift.start_time)} (+${cutoff.lateMinutes}m). Past 30-min No-Show cutoff.`
+            );
+            setVerifiedSubject(null);
+            await load();
+            return;
+          }
+          baseHrNote = cutoff.hrNote;
         }
       }
 
-      await repos.shiftLogs.insert({
-        id: `LOG-${Date.now()}`,
-        emp_id: staff.emp_id,
-        employee_name: staff.name,
-        branch: staff.branch,
-        date: today,
-        time_in: nowTime,
-        time_in_photo: photo,
-        punched_in_branch: branch,
-        break_start: null,
-        break_end: null,
-        time_out: null,
-        time_out_photo: null,
-        punched_out_branch: null,
-        gps_data: gps,
-        early_out_reason: null,
-        hr_note: hrNote,
-        is_invalidated: isInvalidated
+      const hrNote = formatKioskHrNote(
+        baseHrNote,
+        subject.method === 'MANAGER_OVERRIDE' ? subject.overrideByName : null
+      );
+
+      const plan = buildDailyPunchPlan({
+        action,
+        existingLog,
+        empId: staff.emp_id,
+        employeeName: staff.name,
+        homeBranch: staff.branch,
+        workedBranch: branch,
+        manilaDate: today,
+        manilaTime: nowTime,
+        photo,
+        gpsLabel,
+        hrNote,
+        earlyOutReason: earlyOut?.reason ?? null,
+        isInvalidated: false
       });
 
-      await Swal.fire({
-        icon: isInvalidated ? 'warning' : 'success',
-        title: isInvalidated ? 'Shift Forfeited (>30m Late)' : `Clocked In — ${displayName}`,
-        text: isInvalidated ? `${nowTime} logged as SHIFT_FORFEITED (+1 Strike).` : `${branch} · ${nowTime} · ${staff.account_status === 'Suspended' ? '⚠ Account Suspended (Kiosk Allowed)' : 'Verified'}`,
-        confirmButtonColor: '#1C0F0A'
-      });
-    } else {
-      const logs = await repos.shiftLogs.list();
-      const open = logs.find((l) => l.emp_id === staff.emp_id && l.date === today && !l.time_out);
-      if (!open) {
-        await Swal.fire({ icon: 'info', title: 'No Active Shift Log', text: 'Please Clock In first.', confirmButtonColor: '#1C0F0A' });
-      } else if (pendingAction === 'BREAK_START') {
-        await repos.shiftLogs.update('id', open.id, { break_start: nowTime });
-        await Swal.fire({ icon: 'success', title: `Break Started — ${displayName}`, text: nowTime, confirmButtonColor: '#1C0F0A' });
-      } else if (pendingAction === 'BREAK_END') {
-        await repos.shiftLogs.update('id', open.id, { break_end: nowTime });
-        await Swal.fire({ icon: 'success', title: `Break Ended — ${displayName}`, text: nowTime, confirmButtonColor: '#1C0F0A' });
-      } else if (pendingAction === 'TIME_OUT') {
-        await repos.shiftLogs.update('id', open.id, { time_out: nowTime, time_out_photo: photo, punched_out_branch: branch });
-        await Swal.fire({ icon: 'success', title: `Clocked Out — ${displayName}`, text: `${branch} · ${nowTime}`, confirmButtonColor: '#1C0F0A' });
+      if (!plan.ok) {
+        showToast('warning', plan.title, plan.message);
+        return;
       }
-    }
 
-    setPin('');
-    setPendingAction(null);
-    await load();
+      const writeRes =
+        plan.mode === 'insert'
+          ? await repos.shiftLogs.insert(plan.record)
+          : await repos.shiftLogs.update('id', plan.logId, plan.patch);
+
+      if (!writeRes.success) {
+        showToast(
+          'error',
+          'Could Not Save Punch',
+          writeRes.error ?? 'Database rejected the punch. Please retry.'
+        );
+        return;
+      }
+
+      // Auto-queue 0/2 Finance/HR Full-Pay approval when Early Logout was confirmed
+      if (action === 'TIME_OUT' && earlyOut && existingLog) {
+        const approvalRec = buildEarlyOutFullPayApprovalRecord({
+          shiftLogId: existingLog.id,
+          empId: staff.emp_id,
+          employeeDisplayName: displayName,
+          encryptedEmployeeName: staff.name,
+          branch,
+          date: today,
+          scheduledStart: earlyOut.scheduledStart,
+          scheduledEnd: earlyOut.scheduledEnd,
+          actualTimeIn: existingLog.time_in ?? null,
+          actualTimeOut: nowTime,
+          remainingMinutes: earlyOut.remainingMinutes,
+          reason: earlyOut.reason
+        });
+        await repos.approvals.insert(approvalRec);
+        showToast(
+          'warning',
+          `Early Logout Saved — ${displayName}`,
+          `${formatManilaTime(nowTime)} · Routed to Finance & HR (0/2). Pay depends on rendered hours unless 2 approvals grant full pay.`
+        );
+      } else if (action === 'TIME_IN') {
+        const isLate = baseHrNote.startsWith('Late');
+        showToast(
+          isLate ? 'warning' : 'success',
+          isLate ? `Clocked In (${baseHrNote}) — ${displayName}` : `Clocked In — ${displayName}`,
+          `${branch} · ${formatManilaTime(nowTime)} · ${
+            staff.account_status === 'Suspended'
+              ? 'Account Suspended (Kiosk Allowed)'
+              : subject.method === 'MANAGER_OVERRIDE'
+              ? `Manager Override (${subject.overrideByName}) · GPS Verified`
+              : 'Company ID QR · GPS Verified'
+          }`
+        );
+      } else if (action === 'BREAK_START') {
+        showToast('success', `On Break — ${displayName}`, `${branch} · ${formatManilaTime(nowTime)} · Instant Break Logged`);
+      } else if (action === 'BREAK_END') {
+        showToast('success', `Break In — ${displayName}`, `${branch} · ${formatManilaTime(nowTime)} · Back on Floor`);
+      } else {
+        showToast('success', `Timed Out — ${displayName}`, `${branch} · ${formatManilaTime(nowTime)} · Shift Completed`);
+      }
+
+      setVerifiedSubject(null);
+      await load();
+    } catch (err) {
+      showToast('error', 'Kiosk Punch Error', err instanceof Error ? err.message : 'Unable to save punch.');
+    } finally {
+      setPunchBusy(false);
+    }
   };
 
   return (
@@ -152,11 +571,15 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
       <div className="mx-auto max-w-6xl space-y-5">
         <TableAccessBanner errors={loadErrors} onRetry={load} />
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <button type="button" onClick={onExit} className="inline-flex items-center gap-2 min-h-[44px] rounded-2xl bg-espresso border border-roast px-4 text-sm font-semibold hover:bg-roast transition-colors">
+          <button
+            type="button"
+            onClick={onExit}
+            className="inline-flex items-center gap-2 min-h-[44px] rounded-2xl bg-espresso border border-roast px-4 text-sm font-semibold hover:bg-roast transition-colors whitespace-nowrap shrink-0"
+          >
             <ArrowLeft className="h-4 w-4" /> Back to Portal
           </button>
           <div className="flex flex-wrap items-center gap-2">
-            <MapPin className="h-4 w-4 text-caramel" />
+            <MapPin className="h-4 w-4 text-caramel shrink-0" />
             <select
               value={branch}
               onChange={(e) => setBranch(e.target.value)}
@@ -164,85 +587,358 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
             >
               {locations.map((l) => <option key={l.id} value={l.name}>{l.name}</option>)}
             </select>
-            <button type="button" onClick={generateOtp} className="btn-caramel">
+            <button type="button" onClick={generateOtp} className="btn-caramel whitespace-nowrap shrink-0">
               <ShieldCheck className="h-4 w-4" /> {otp ? `OTP: ${otp}` : 'Generate 6-Digit OTP'}
             </button>
           </div>
         </div>
 
-        <div className="grid gap-5 lg:grid-cols-12">
-          {/* Clock & Keypad */}
+        <div className="grid gap-5 lg:grid-cols-12 items-start">
+          {/* Clock, Rotating Branch QR & Pure QR Terminal */}
           <div className="lg:col-span-7 space-y-5">
-            <div className="relative overflow-hidden rounded-3xl bg-roast border border-caramel/25 p-6 shadow-roast">
-              <div className="flex items-center justify-between gap-3">
-                <p className="text-xs font-semibold uppercase tracking-[0.26em] text-caramel">Store Kiosk Terminal</p>
-                <CalleCafeLogo variant="mark" tone="light" />
+            {/* Live Clock + 20-Minute Rotating Branch QR */}
+            <div className="relative overflow-hidden rounded-3xl bg-roast border border-caramel/25 p-5 sm:p-6 shadow-roast">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2.5">
+                    <CalleCafeLogo variant="mark" tone="light" />
+                    <p className="text-xs font-semibold uppercase tracking-[0.22em] text-caramel">
+                      Pure QR Store Kiosk
+                    </p>
+                  </div>
+                  <div className="mt-2 font-mono text-4xl sm:text-5xl font-bold tracking-wider tabular-nums">
+                    {clock.toLocaleTimeString('en-PH', { timeZone: 'Asia/Manila', hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                  </div>
+                  <p className="mt-1 text-sm text-latte/75">
+                    {clock.toLocaleDateString('en-PH', { timeZone: 'Asia/Manila', weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })} · {branch}
+                  </p>
+                  <p className="mt-2 text-xs text-latte/60 tabular-nums">
+                    GPS ({selectedLocation?.geofence_radius_m ?? DEFAULT_GEOFENCE_RADIUS_M}m) &amp; selfie on Time In/Out · Instant breaks (no GPS) · 30m No-Show cutoff
+                  </p>
+                </div>
+
+                {/* Live 20-Minute Rotating Branch QR Panel for Logged-In Staff Phones */}
+                <div className="shrink-0 rounded-2xl bg-beanCore/90 border border-caramel/35 p-3.5 flex flex-col items-center text-center w-full sm:w-[196px]">
+                  <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-caramel">
+                    Staff Mobile QR
+                  </p>
+                  <div className="mt-2 rounded-xl bg-white p-1.5 shadow-md">
+                    <QrCodeImage
+                      value={branchQrPayload}
+                      size={132}
+                      alt={`Live rotating attendance QR for ${branch}`}
+                      onDataUrlReady={setBranchQrDataUrl}
+                    />
+                  </div>
+                  <p className="mt-2 text-[11px] font-mono font-semibold text-latte tabular-nums">
+                    Rotates in {formatQrCountdown(qrSecondsRemaining)}
+                  </p>
+                  <p className="text-[10px] text-latte/55 leading-tight mt-0.5">
+                    Scan from Personal Portal · {BRANCH_QR_ROTATION_MINUTES}m window
+                  </p>
+                  <div className="mt-2 flex items-center gap-1.5 w-full">
+                    <button
+                      type="button"
+                      onClick={copyBranchQrCode}
+                      className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-espresso border border-roast hover:border-caramel px-2 py-1 text-[10px] font-semibold text-latte/85 transition-colors whitespace-nowrap"
+                    >
+                      <Copy className="h-3 w-3 text-caramel" /> Copy
+                    </button>
+                    <button
+                      type="button"
+                      onClick={downloadBranchQrImage}
+                      disabled={!branchQrDataUrl}
+                      className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-espresso border border-roast hover:border-caramel px-2 py-1 text-[10px] font-semibold text-latte/85 transition-colors whitespace-nowrap disabled:opacity-45"
+                    >
+                      <Download className="h-3 w-3 text-caramel" /> PNG
+                    </button>
+                  </div>
+                </div>
               </div>
-              <div className="mt-2 font-mono text-5xl sm:text-6xl font-bold tracking-wider tabular-nums">
-                {clock.toLocaleTimeString('en-PH', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-              </div>
-              <p className="mt-1 text-sm text-latte/75">
-                {clock.toLocaleDateString('en-PH', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })} · {branch}
-              </p>
             </div>
 
+            {/* Pure QR Employee Verification Terminal (Zero PIN Keypad) */}
             <div className="rounded-3xl bg-espresso border border-roast p-6">
-              <div className="mb-4 flex items-center justify-between rounded-2xl bg-beanCore border border-roast px-5 py-4">
-                <span className="text-xs uppercase tracking-widest text-latte/50">Staff ID Digits</span>
-                <span className="font-mono text-3xl font-bold tracking-[0.35em] text-caramel tabular-nums">
-                  {pin || '•••'}
-                </span>
-              </div>
+              {!verifiedSubject ? (
+                <div className="space-y-6">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                    <div className="space-y-1">
+                      <h2 className="font-heading text-xl font-bold text-latte">
+                        Company ID QR Check-In
+                      </h2>
+                      <p className="text-sm text-latte/70">
+                        Scan the back of your printed or digital Calle Cafe Company ID Card to load your punch controls.
+                      </p>
+                    </div>
+                  </div>
 
-              <div className="grid grid-cols-3 gap-3">
-                {['1', '2', '3', '4', '5', '6', '7', '8', '9', 'CLR', '0', 'DEL'].map((k) => (
                   <button
-                    key={k}
                     type="button"
-                    onClick={() => tapKey(k)}
-                    className="h-16 rounded-2xl bg-roast text-xl font-heading font-bold text-latte transition-all hover:bg-caramel active:scale-95 touch-manipulation select-none flex items-center justify-center"
+                    onClick={() => setEmpQrScanOpen(true)}
+                    disabled={punchBusy}
+                    className="btn-caramel w-full min-h-[60px] text-base font-bold shadow-lg disabled:opacity-45 whitespace-nowrap"
                   >
-                    {k === 'DEL' ? <Delete className="h-5 w-5" /> : k}
+                    <QrCode className="h-5 w-5" /> Scan Company ID QR
                   </button>
-                ))}
-              </div>
 
-              <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                <button type="button" onClick={() => startPunch('TIME_IN')} className="btn-caramel"><Camera className="h-4 w-4" /> Time In</button>
-                <button type="button" onClick={() => startPunch('BREAK_START')} className="btn-ghost bg-roast border-roast text-latte hover:bg-roast/70">Start Break</button>
-                <button type="button" onClick={() => startPunch('BREAK_END')} className="btn-ghost bg-roast border-roast text-latte hover:bg-roast/70">End Break</button>
-                <button type="button" onClick={() => startPunch('TIME_OUT')} className="btn-primary bg-latte text-espresso hover:bg-white">Time Out</button>
-              </div>
-              <p className="mt-3 text-center text-xs text-latte/50">Demo hint: enter <code className="text-caramel">101</code> (Paolo) or <code className="text-caramel">005</code> (Marco)</p>
+                  <div className="border-t border-roast pt-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <p className="text-xs text-latte/65">
+                      Forgot your Company ID card today? Ask your on-duty Manager or OIC to unlock Staff Lookup.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setManagerOverrideOpen(true)}
+                      disabled={punchBusy}
+                      className="inline-flex items-center justify-center gap-2 min-h-[44px] rounded-2xl border border-roast bg-beanCore px-4 text-xs font-semibold text-latte/90 hover:border-caramel hover:text-caramel transition-colors whitespace-nowrap shrink-0 disabled:opacity-45"
+                    >
+                      <ShieldCheck className="h-4 w-4 text-caramel" /> Manager Override
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                /* Verified Employee Action Card */
+                <div className="space-y-5">
+                  <div className="flex items-start justify-between gap-4">
+                    <div className="min-w-0 space-y-1">
+                      <p className="text-xs font-semibold text-caramel flex items-center gap-1.5">
+                        <UserCheck className="h-3.5 w-3.5 shrink-0" />
+                        {verifiedSubject.method === 'MANAGER_OVERRIDE'
+                          ? `Manager Override · Authorized by ${verifiedSubject.overrideByName}`
+                          : 'Company ID QR Verified'}
+                      </p>
+                      <h2 className="font-heading text-2xl font-bold text-latte truncate">
+                        {verifiedSubject.displayName}
+                      </h2>
+                      <p className="text-xs text-latte/65 tabular-nums truncate">
+                        <span className="font-mono text-latte/90">{verifiedSubject.staff.emp_id}</span>
+                        {' · '}
+                        {verifiedSubject.staff.role}
+                        {' · '}
+                        {verifiedSubject.staff.branch}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setVerifiedSubject(null)}
+                      disabled={punchBusy}
+                      className="inline-flex items-center gap-1.5 min-h-[40px] rounded-xl border border-roast bg-beanCore px-3.5 text-xs font-semibold text-latte/80 hover:border-caramel hover:text-caramel transition-colors whitespace-nowrap shrink-0 disabled:opacity-45"
+                    >
+                      <X className="h-3.5 w-3.5" /> Scan Next
+                    </button>
+                  </div>
+
+                  {/* Today's Shift & Live Punch Trail */}
+                  <div className="rounded-2xl border border-roast bg-beanCore px-4 py-3 text-xs text-latte/75 flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
+                    <span>
+                      Shift:{' '}
+                      <strong className="text-latte">
+                        {subjectTodayShift
+                          ? `${formatManilaTime(subjectTodayShift.start_time)} – ${formatManilaTime(subjectTodayShift.end_time)}`
+                          : 'No shift scheduled'}
+                      </strong>
+                    </span>
+                    <span className="text-latte/30" aria-hidden="true">·</span>
+                    <span>
+                      Time In: <strong className="text-latte">{formatManilaTime(subjectTodayLog?.time_in)}</strong>
+                    </span>
+                    <span className="text-latte/30" aria-hidden="true">·</span>
+                    <span>
+                      Break:{' '}
+                      <strong className="text-latte">
+                        {subjectTodayLog?.break_start
+                          ? `${formatManilaTime(subjectTodayLog.break_start)} – ${
+                              subjectTodayLog.break_end ? formatManilaTime(subjectTodayLog.break_end) : 'Active'
+                            }`
+                          : '—'}
+                      </strong>
+                    </span>
+                    <span className="text-latte/30" aria-hidden="true">·</span>
+                    <span>
+                      Time Out: <strong className="text-latte">{formatManilaTime(subjectTodayLog?.time_out)}</strong>
+                    </span>
+                  </div>
+
+                  {subjectNoShowBlocked && subjectTodayShift && subjectCutoff && (
+                    <div className="rounded-2xl border border-red-400/35 bg-red-950/50 px-4 py-3 text-xs font-semibold text-red-200">
+                      Time In locked (No-Show): Scheduled {formatManilaTime(subjectTodayShift.start_time)} (+{subjectCutoff.lateMinutes}m elapsed, past the 30-minute cutoff). Contact Manager or HR.
+                    </div>
+                  )}
+
+                  {/* Explicit Punch Action Buttons */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                    <button
+                      type="button"
+                      disabled={!canTimeIn || punchBusy}
+                      onClick={() => startPunch('TIME_IN')}
+                      className="btn-caramel min-h-[52px] whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      <Camera className="h-4 w-4" /> Time In
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canBreakStart || punchBusy}
+                      onClick={() => startPunch('BREAK_START')}
+                      className="btn-ghost bg-roast border-roast text-latte hover:bg-roast/70 min-h-[52px] whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      On Break
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canBreakEnd || punchBusy}
+                      onClick={() => startPunch('BREAK_END')}
+                      className="btn-ghost bg-roast border-roast text-latte hover:bg-roast/70 min-h-[52px] whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      Break In
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!canTimeOut || punchBusy}
+                      onClick={() => startPunch('TIME_OUT')}
+                      className="btn-primary bg-latte text-espresso hover:bg-white min-h-[52px] whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
+                    >
+                      <Camera className="h-4 w-4" /> Time Out
+                    </button>
+                  </div>
+
+                  <p className="text-center text-xs text-latte/55">
+                    Selfie &amp; {branch} GPS check on Time In/Out only · Breaks save instantly without GPS.
+                  </p>
+                </div>
+              )}
             </div>
           </div>
 
-          {/* Live Feed */}
-          <div className="lg:col-span-5 rounded-3xl bg-espresso border border-roast p-6">
-            <h2 className="font-heading text-lg font-bold mb-4">Live Branch Feed</h2>
-            <div className="space-y-3">
-              {recentLogs.map((l) => (
-                <div key={l.id} className="rounded-2xl bg-beanCore border border-roast/80 p-4 flex items-center justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="truncate font-semibold text-sm">{cipherService.decryptName(l.employee_name)}</p>
-                    <p className="text-xs text-latte/60 tabular-nums">{l.punched_in_branch ?? l.branch} · In {formatManilaTime(l.time_in)}{l.time_out ? ` · Out ${formatManilaTime(l.time_out)}` : ''}</p>
-                  </div>
-                  <span className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-bold ${l.is_invalidated ? 'bg-red-500/20 text-red-300' : 'bg-emerald-500/20 text-emerald-300'}`}>
-                    {l.is_invalidated ? 'Forfeited' : l.time_out ? 'Out' : 'On Duty'}
-                  </span>
+          {/* Privacy-Focused Branch Operational Floor Board (On Break, Break In, Out, Late, No-Show, Rest Day only) */}
+          <div className="lg:col-span-5 rounded-3xl bg-espresso border border-roast p-6 flex flex-col gap-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="font-heading text-lg font-bold text-latte">Branch Floor Status</h2>
+                <p className="text-xs text-latte/60 mt-0.5 tabular-nums">
+                  {branch} · {todayIso} · Operational status only
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={load}
+                aria-label="Refresh floor board"
+                className="inline-flex items-center justify-center rounded-xl border border-roast bg-beanCore h-9 w-9 text-latte/75 hover:border-caramel hover:text-caramel transition-colors shrink-0"
+              >
+                <RefreshCw className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Filter Strip (Strict operational categories — VL/SL intentionally excluded) */}
+            <div className="flex flex-wrap gap-1.5">
+              {KIOSK_FILTER_TABS.map((tab) => {
+                const active = boardFilter === tab.key;
+                const count = kioskCounts[tab.key];
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setBoardFilter(tab.key)}
+                    className={`rounded-xl px-2.5 py-1.5 text-[11px] font-semibold transition-colors tabular-nums whitespace-nowrap ${
+                      active
+                        ? 'bg-caramel text-white'
+                        : 'bg-beanCore border border-roast/80 text-latte/75 hover:text-latte'
+                    }`}
+                  >
+                    {tab.label} ({count})
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Operational Status List */}
+            <div className="space-y-2.5 max-h-[560px] overflow-y-auto pr-1">
+              {visibleBoardRows.length === 0 ? (
+                <div className="rounded-2xl bg-beanCore border border-roast/80 p-6 text-center text-xs text-latte/60">
+                  No staff currently in {boardFilter === 'ALL' ? 'operational status categories' : KIOSK_FILTER_TABS.find((t) => t.key === boardFilter)?.label} for {branch}.
                 </div>
-              ))}
+              ) : (
+                visibleBoardRows.map((row) => {
+                  const accent = kioskStatusAccent(row.status as KioskOperationalStatusKey);
+                  return (
+                    <div
+                      key={row.emp_id}
+                      className="rounded-2xl bg-beanCore border border-roast/80 px-4 py-3 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold text-sm text-latte">
+                          {cipherService.decryptName(row.employee_name)}
+                        </p>
+                        <p className="text-[11px] text-latte/60 tabular-nums truncate">
+                          {row.role}
+                          {row.scheduled_start && row.scheduled_end
+                            ? ` · Sched ${formatManilaTime(row.scheduled_start)}–${formatManilaTime(row.scheduled_end)}`
+                            : ''}
+                          {row.time_in ? ` · In ${formatManilaTime(row.time_in)}` : ''}
+                          {row.break_start
+                            ? ` · Brk ${formatManilaTime(row.break_start)}${row.break_end ? `–${formatManilaTime(row.break_end)}` : ''}`
+                            : ''}
+                          {row.time_out ? ` · Out ${formatManilaTime(row.time_out)}` : ''}
+                        </p>
+                      </div>
+                      <span className={`shrink-0 text-xs font-bold whitespace-nowrap tabular-nums ${accent}`}>
+                        {row.status_label}
+                      </span>
+                    </div>
+                  );
+                })
+              )}
             </div>
           </div>
         </div>
       </div>
 
+      <QrScannerModal
+        open={empQrScanOpen}
+        title="Scan Employee Company ID QR"
+        subtitle="Hold the back of your Calle Cafe Company ID Card (or phone badge) in front of the Kiosk camera."
+        preferredFacingMode="user"
+        onScan={handleEmployeeQrScan}
+        onClose={() => setEmpQrScanOpen(false)}
+      />
+
+      <KioskManagerOverrideModal
+        open={managerOverrideOpen}
+        branch={branch}
+        staffList={allStaff}
+        currentSessionUser={
+          sessionUser
+            ? {
+                emp_id: sessionUser.emp_id,
+                displayName: sessionUser.displayName,
+                role: sessionUser.role
+              }
+            : null
+        }
+        onSelect={handleManagerOverrideSelect}
+        onClose={() => setManagerOverrideOpen(false)}
+      />
+
+      <EarlyLogoutModal
+        open={Boolean(earlyOutPrompt)}
+        employeeName={earlyOutPrompt?.subject.displayName ?? ''}
+        scheduledEndHHMM={earlyOutPrompt?.scheduledEnd ?? ''}
+        formattedRemaining={earlyOutPrompt?.evalRes.formattedRemaining ?? ''}
+        onCancel={() => setEarlyOutPrompt(null)}
+        onConfirm={handleConfirmEarlyOut}
+      />
+
       <CameraCaptureModal
         open={camOpen}
         title={`Kiosk Verification — ${pendingAction?.replace('_', ' ') ?? ''}`}
         onCapture={completePunch}
-        onClose={() => { setCamOpen(false); setPendingAction(null); }}
+        onClose={() => {
+          setCamOpen(false);
+          setPendingAction(null);
+          setPendingSubject(null);
+          setPendingEarlyOut(null);
+        }}
       />
+
+      <PunchStatusToast toast={punchToast} onDismiss={dismissToast} />
     </div>
   );
 };

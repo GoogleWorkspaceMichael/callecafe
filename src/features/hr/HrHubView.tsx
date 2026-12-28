@@ -1,32 +1,50 @@
 import React, { useEffect, useState } from 'react';
-import { Download, Flame, Shield, UserPlus, Users } from 'lucide-react';
+import { Download, Flame, IdCard, Pencil, Shield, UserPlus, Users, X } from 'lucide-react';
 import Swal from 'sweetalert2';
-import { ALL_ROLES } from '../../config/constants';
-import { ENV } from '../../config/env';
-import { auditMirrorWriter, cipherService, repos } from '../../di/container';
+import { WEEKDAYS } from '../../config/constants';
+import { auditMirrorWriter, repos } from '../../di/container';
 import { PlainName } from '../../core/crypto/PlainName';
 import { downloadCsv } from '../../core/adapters/BrowserAdapters';
-import type { Grievance, LeaveRequest, Location, Staff } from '../../types/database.types';
+import {
+  countStatutoryIds,
+  formatPagIbigInput,
+  formatPhilHealthInput,
+  formatSssInput,
+  sanitizeGovId
+} from '../../core/utils/statutoryIds';
+import type { Grievance, Holiday, LeaveRequest, Location, Staff } from '../../types/database.types';
 import { TableAccessBanner, extractLoadErrorMessage } from '../../components/TableAccessBanner';
 import { ActivitySummaryStrip } from '../../components/ActivitySummaryStrip';
+import { CompanyIdCardModal } from '../../components/CompanyIdCardModal';
+import { HolidayCalendarPanel } from '../../components/HolidayCalendarPanel';
+import { LeaveCalendarPanel } from '../../components/LeaveCalendarPanel';
+import { OnboardStaffModal } from '../../components/OnboardStaffModal';
 
 export const HrHubView: React.FC<{ onOpenMonitor?: () => void }> = ({ onOpenMonitor }) => {
   const [staff, setStaff] = useState<Staff[]>([]);
   const [locations, setLocations] = useState<Location[]>([]);
   const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
   const [grievances, setGrievances] = useState<Grievance[]>([]);
+  const [holidays, setHolidays] = useState<Holiday[]>([]);
   const [filter, setFilter] = useState<'All' | 'Active' | 'Suspended'>('All');
-  const [showAdd, setShowAdd] = useState(false);
+  const [onboardModalOpen, setOnboardModalOpen] = useState(false);
 
-  const [newName, setNewName] = useState('');
-  const [newRole, setNewRole] = useState('Barista');
-  const [newBranch, setNewBranch] = useState('Calle Taft');
-  const [newRate, setNewRate] = useState('80.63');
+  const [updatingEmpId, setUpdatingEmpId] = useState<string | null>(null);
+  const [selectedIdStaff, setSelectedIdStaff] = useState<Staff | null>(null);
+  const [editingGovStaff, setEditingGovStaff] = useState<Staff | null>(null);
+  const [editSss, setEditSss] = useState('');
+  const [editPhilHealth, setEditPhilHealth] = useState('');
+  const [editPagIbig, setEditPagIbig] = useState('');
+  const [savingGovIds, setSavingGovIds] = useState(false);
   const [loadErrors, setLoadErrors] = useState<string[]>([]);
 
   const load = async () => {
-    const [sRes, lRes, lvRes, grRes] = await Promise.allSettled([
-      repos.staff.list(), repos.locations.list(), repos.leaves.list(), repos.grievances.list()
+    const [sRes, lRes, lvRes, grRes, holRes] = await Promise.allSettled([
+      repos.staff.list(),
+      repos.locations.list(),
+      repos.leaves.list(),
+      repos.grievances.list(),
+      repos.holidays.list()
     ]);
     const errors: string[] = [];
     if (sRes.status === 'fulfilled') setStaff(sRes.value);
@@ -37,63 +55,69 @@ export const HrHubView: React.FC<{ onOpenMonitor?: () => void }> = ({ onOpenMoni
     else errors.push(extractLoadErrorMessage('leaves', lvRes.reason));
     if (grRes.status === 'fulfilled') setGrievances(grRes.value);
     else errors.push(extractLoadErrorMessage('grievances', grRes.reason));
+    if (holRes.status === 'fulfilled') setHolidays(holRes.value);
     setLoadErrors(errors);
   };
 
   useEffect(() => { load(); }, []);
 
-  const onboard = async (e: React.FormEvent) => {
+  const updateStaffField = async (empId: string, patch: Partial<Pick<Staff, 'type' | 'restriction'>>) => {
+    setUpdatingEmpId(empId);
+    try {
+      const res = await repos.staff.update('emp_id', empId, patch);
+      if (!res.success) {
+        await Swal.fire({
+          icon: 'error',
+          title: 'Could Not Update Staff',
+          text: res.error ?? 'Permission denied.',
+          confirmButtonColor: '#1C0F0A'
+        });
+        return;
+      }
+      setStaff((prev) => prev.map((s) => (s.emp_id === empId ? { ...s, ...patch } : s)));
+    } finally {
+      setUpdatingEmpId(null);
+    }
+  };
+
+  const openGovIdEditor = (s: Staff) => {
+    setEditingGovStaff(s);
+    setEditSss(s.sss_number ?? '');
+    setEditPhilHealth(s.philhealth_number ?? '');
+    setEditPagIbig(s.pagibig_number ?? '');
+  };
+
+  const saveGovIds = async (e: React.FormEvent) => {
     e.preventDefault();
-    const id = `CC-${Math.floor(200 + Math.random() * 799)}`;
-    if (!ENV.IS_DEMO_MODE) {
-      const created = await cipherService.provisionStaff({
-        emp_id: id,
-        name: newName,
-        role: newRole,
-        branch: newBranch,
-        rate: Number(newRate) || 80.63
-      });
-      setNewName('');
-      setShowAdd(false);
+    if (!editingGovStaff) return;
+    setSavingGovIds(true);
+    try {
+      const patch = {
+        sss_number: sanitizeGovId(editSss),
+        philhealth_number: sanitizeGovId(editPhilHealth),
+        pagibig_number: sanitizeGovId(editPagIbig)
+      };
+      const res = await repos.staff.update('emp_id', editingGovStaff.emp_id, patch);
+      if (!res.success) {
+        await Swal.fire({
+          icon: 'error',
+          title: 'Could Not Save Statutory IDs',
+          text: res.error ?? 'Make sure the latest Supabase SQL migration (sss_number, philhealth_number, pagibig_number) has been applied.',
+          confirmButtonColor: '#1C0F0A'
+        });
+        return;
+      }
+      setStaff((prev) => prev.map((s) => (s.emp_id === editingGovStaff.emp_id ? { ...s, ...patch } : s)));
+      setEditingGovStaff(null);
       await Swal.fire({
         icon: 'success',
-        title: 'Staff Onboarded',
-        text: `${id} can sign in at ${created.email} with one-time password ${created.temporary_password}. It is not stored in the staff table.`,
+        title: 'Statutory IDs Updated',
+        text: `Saved SSS, PhilHealth, and Pag-IBIG records for ${editingGovStaff.emp_id}.`,
         confirmButtonColor: '#1C0F0A'
       });
-      await load();
-      return;
+    } finally {
+      setSavingGovIds(false);
     }
-    await repos.staff.insert({
-      emp_id: id,
-      name: await cipherService.encryptForStorage(newName),
-      role: newRole,
-      secondary_roles: [],
-      branch: newBranch,
-      pay_type: 'Hourly',
-      rate: Number(newRate) || 80.63,
-      allowance: 0,
-      type: 'Regular',
-      availability: {},
-      pto_balance: 5,
-      manager_id: 'CC-001',
-      restriction: 'None',
-      hire_date: new Date().toISOString().slice(0, 10),
-      password_hash: '',
-      reference_photo: null,
-      security_question: null,
-      security_answer_hash: null,
-      trusted_devices: [],
-      is_setup_complete: false,
-      is_locked: false,
-      strikes: 0,
-      hustle_badges: 0,
-      account_status: 'Active'
-    });
-    setNewName('');
-    setShowAdd(false);
-    await Swal.fire({ icon: 'success', title: 'Staff Onboarded', text: `${id} created with ENC- encrypted name. Setup required on first login.`, confirmButtonColor: '#1C0F0A' });
-    await load();
   };
 
   const visible = staff.filter((s) => filter === 'All' || s.account_status === filter);
@@ -116,63 +140,124 @@ export const HrHubView: React.FC<{ onOpenMonitor?: () => void }> = ({ onOpenMoni
           <h2 className="font-heading text-lg font-bold flex items-center gap-2"><Users className="h-5 w-5 text-caramel" /> Staff Directory</h2>
           <div className="flex flex-wrap gap-2">
             {(['All', 'Active', 'Suspended'] as const).map((f) => (
-              <button key={f} type="button" onClick={() => setFilter(f)} className={`rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors ${filter === f ? 'bg-espresso text-latte' : 'bg-latte/70 text-roast hover:bg-latte'}`}>{f}</button>
+              <button key={f} type="button" onClick={() => setFilter(f)} className={`rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${filter === f ? 'bg-espresso text-latte' : 'bg-latte/70 text-roast hover:bg-latte'}`}>{f}</button>
             ))}
-            <button type="button" onClick={() => downloadCsv('calle-cafe-audit.csv', auditMirrorWriter.exportCsv())} className="btn-ghost text-xs"><Download className="h-3.5 w-3.5" /> Audit CSV</button>
-            <button type="button" onClick={() => setShowAdd((v) => !v)} className="btn-caramel text-xs"><UserPlus className="h-3.5 w-3.5" /> Onboard Staff</button>
+            <button type="button" onClick={() => downloadCsv('calle-cafe-audit.csv', auditMirrorWriter.exportCsv())} className="btn-ghost text-xs whitespace-nowrap shrink-0"><Download className="h-3.5 w-3.5" /> Audit CSV</button>
+            <button type="button" onClick={() => setOnboardModalOpen(true)} className="btn-caramel text-xs whitespace-nowrap shrink-0"><UserPlus className="h-3.5 w-3.5" /> Onboard Staff</button>
           </div>
         </div>
-
-        {showAdd && (
-          <form onSubmit={onboard} className="mb-5 grid gap-3 sm:grid-cols-4 rounded-2xl bg-latte/50 p-4 border border-stone-200">
-            <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Full Name" className="input-field" required />
-            <select value={newRole} onChange={(e) => setNewRole(e.target.value)} className="input-field">
-              {ALL_ROLES.map((r) => <option key={r} value={r}>{r}</option>)}
-            </select>
-            <select value={newBranch} onChange={(e) => setNewBranch(e.target.value)} className="input-field">
-              {locations.map((l) => <option key={l.id} value={l.name}>{l.name}</option>)}
-            </select>
-            <div className="flex gap-2">
-              <input type="number" step="0.01" value={newRate} onChange={(e) => setNewRate(e.target.value)} className="input-field" placeholder="Rate" required />
-              <button type="submit" className="btn-primary shrink-0">Save</button>
-            </div>
-          </form>
-        )}
 
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">
             <thead className="border-b border-stone-200 text-xs uppercase tracking-wider text-roast/60">
               <tr>
-                <th className="py-2 pr-4">ID</th><th className="py-2 pr-4">Name (Decrypted)</th>
-                <th className="py-2 pr-4">Role</th><th className="py-2 pr-4">Home Branch</th>
-                <th className="py-2 pr-4">Rate</th><th className="py-2 pr-4">Strikes</th><th className="py-2">Status</th>
+                <th className="py-2 pr-4">ID</th>
+                <th className="py-2 pr-4">Name</th>
+                <th className="py-2 pr-4">Role</th>
+                <th className="py-2 pr-4">Home Branch</th>
+                <th className="py-2 pr-4">Employment</th>
+                <th className="py-2 pr-4">Rest Day</th>
+                <th className="py-2 pr-4">Rate</th>
+                <th className="py-2 pr-4">Gov IDs / Photo</th>
+                <th className="py-2 pr-4">Status</th>
+                <th className="py-2 text-right">Actions</th>
               </tr>
             </thead>
             <tbody>
-              {visible.map((s) => (
-                <tr key={s.emp_id} className="border-b border-stone-100 last:border-none hover:bg-canvasLight/80">
-                  <td className="py-3 pr-4 font-mono text-xs font-semibold">{s.emp_id}</td>
-                  <td className="py-3 pr-4 font-semibold flex items-center gap-2">
-                    <PlainName value={s.name} />
-                    {s.hustle_badges > 0 && (
-                      <span className="inline-flex items-center gap-0.5 -rotate-3 rounded-lg bg-gradient-to-br from-amber-300 to-orange-500 px-1.5 py-0.5 text-[10px] font-bold text-white shadow-sm">
-                        <Flame className="h-3 w-3" /> {s.hustle_badges}
+              {visible.map((s) => {
+                const govCount = countStatutoryIds(s);
+                return (
+                  <tr key={s.emp_id} className="border-b border-stone-100 last:border-none hover:bg-canvasLight/80">
+                    <td className="py-3 pr-4 font-mono text-xs font-semibold whitespace-nowrap">{s.emp_id}</td>
+                    <td className="py-3 pr-4 font-semibold">
+                      <span className="inline-flex items-center gap-1.5">
+                        <PlainName value={s.name} />
+                        {s.hustle_badges > 0 && (
+                          <span className="inline-flex items-center gap-0.5 rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                            <Flame className="h-3 w-3" /> {s.hustle_badges}
+                          </span>
+                        )}
                       </span>
-                    )}
-                  </td>
-                  <td className="py-3 pr-4 text-roast/80">{s.role}</td>
-                  <td className="py-3 pr-4 text-roast/80">{s.branch}</td>
-                  <td className="py-3 pr-4 tabular-nums">₱{s.rate.toFixed(2)}</td>
-                  <td className={`py-3 pr-4 font-bold tabular-nums ${s.strikes >= 3 ? 'text-red-600' : 'text-espresso'}`}>{s.strikes}</td>
-                  <td className="py-3">
-                    <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${s.account_status === 'Active' ? 'bg-emerald-100 text-emerald-700' : 'bg-red-100 text-red-700'}`}>{s.account_status}</span>
-                  </td>
-                </tr>
-              ))}
+                    </td>
+                    <td className="py-3 pr-4 text-roast/80 whitespace-nowrap">{s.role}</td>
+                    <td className="py-3 pr-4 text-roast/80 whitespace-nowrap">{s.branch}</td>
+                    <td className="py-3 pr-4">
+                      <select
+                        aria-label={`Employment type for ${s.emp_id}`}
+                        value={s.type === 'Part-Time' ? 'Part-Time' : 'Regular'}
+                        disabled={updatingEmpId === s.emp_id}
+                        onChange={(e) => updateStaffField(s.emp_id, { type: e.target.value as 'Regular' | 'Part-Time' })}
+                        className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-xs font-semibold text-espresso focus:border-caramel focus:outline-none"
+                      >
+                        <option value="Regular">Regular (6d)</option>
+                        <option value="Part-Time">Part-Time (5d)</option>
+                      </select>
+                    </td>
+                    <td className="py-3 pr-4">
+                      <select
+                        aria-label={`Rest day for ${s.emp_id}`}
+                        value={s.restriction || 'None'}
+                        disabled={updatingEmpId === s.emp_id}
+                        onChange={(e) => updateStaffField(s.emp_id, { restriction: e.target.value })}
+                        className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-xs text-roast focus:border-caramel focus:outline-none"
+                      >
+                        <option value="None">Auto-Stagger</option>
+                        {WEEKDAYS.map((day) => <option key={day} value={day}>{day}</option>)}
+                      </select>
+                    </td>
+                    <td className="py-3 pr-4 tabular-nums whitespace-nowrap">₱{s.rate.toFixed(2)}</td>
+                    <td className="py-3 pr-4 text-xs text-roast/75 whitespace-nowrap tabular-nums">
+                      <span className={govCount === 3 ? 'font-semibold text-emerald-700' : 'text-roast/70'}>
+                        {govCount}/3 IDs
+                      </span>
+                      <span className="mx-1.5 text-stone-300" aria-hidden="true">·</span>
+                      <span className={s.reference_photo ? 'text-emerald-700' : 'text-amber-700'}>
+                        {s.reference_photo ? 'Photo ✓' : 'No Photo'}
+                      </span>
+                    </td>
+                    <td className="py-3 pr-4 whitespace-nowrap">
+                      <span className={`text-xs font-semibold ${s.account_status === 'Active' ? 'text-emerald-700' : 'text-red-700'}`}>
+                        {s.account_status}
+                      </span>
+                      {s.strikes > 0 && (
+                        <span className={`ml-1.5 text-[11px] tabular-nums ${s.strikes >= 3 ? 'text-red-600 font-bold' : 'text-roast/60'}`}>
+                          ({s.strikes} str)
+                        </span>
+                      )}
+                    </td>
+                    <td className="py-3 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openGovIdEditor(s)}
+                          className="inline-flex items-center gap-1 rounded-xl border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-espresso hover:border-caramel hover:text-caramel transition-colors"
+                          title="Edit SSS, PhilHealth & Pag-IBIG"
+                        >
+                          <Pencil className="h-3 w-3" /> IDs
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedIdStaff(s)}
+                          className="inline-flex items-center gap-1 rounded-xl bg-latte px-2.5 py-1.5 text-xs font-semibold text-espresso hover:bg-caramel hover:text-white transition-colors"
+                          title="Preview & Print Company ID Card"
+                        >
+                          <IdCard className="h-3.5 w-3.5" /> ID Card
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
       </section>
+
+      {/* Philippine Holiday Calendar (Auto + HR/Finance Custom Holidays) */}
+      <HolidayCalendarPanel holidays={holidays} onRefresh={load} />
+
+      {/* Dedicated HR Leave Requests Calendar (Anti-Scatter Grid + Selected-Day Inspector) */}
+      <LeaveCalendarPanel leaves={leaves} staff={staff} locations={locations} onRefresh={load} />
 
       <section className="rounded-3xl bg-purple-50 border border-purple-200 p-6">
         <h2 className="font-heading text-lg font-bold text-purple-950 mb-3 flex items-center gap-2"><Shield className="h-5 w-5 text-purple-600" /> Safe Space Grievances (Encrypted IDs)</h2>
@@ -188,6 +273,76 @@ export const HrHubView: React.FC<{ onOpenMonitor?: () => void }> = ({ onOpenMoni
           ))}
         </div>
       </section>
+
+      {/* Edit Statutory IDs Modal */}
+      {editingGovStaff && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl border border-stone-200">
+            <div className="flex items-start justify-between gap-3 mb-4">
+              <div>
+                <h3 className="font-heading text-lg font-bold text-espresso">Government Statutory IDs</h3>
+                <p className="text-xs text-roast/70 mt-0.5">
+                  {editingGovStaff.emp_id} · <PlainName value={editingGovStaff.name} />
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingGovStaff(null)}
+                className="rounded-xl p-1.5 text-roast/60 hover:bg-stone-100 hover:text-espresso"
+                aria-label="Close statutory ID editor"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form onSubmit={saveGovIds} className="space-y-3">
+              <div>
+                <label className="block text-xs font-semibold text-roast/75 mb-1">SSS Number</label>
+                <input
+                  value={editSss}
+                  onChange={(e) => setEditSss(formatSssInput(e.target.value))}
+                  placeholder="34-1234567-8"
+                  className="input-field font-mono text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-roast/75 mb-1">PhilHealth Number</label>
+                <input
+                  value={editPhilHealth}
+                  onChange={(e) => setEditPhilHealth(formatPhilHealthInput(e.target.value))}
+                  placeholder="12-123456789-0"
+                  className="input-field font-mono text-sm"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-roast/75 mb-1">Pag-IBIG (HDMF) MID Number</label>
+                <input
+                  value={editPagIbig}
+                  onChange={(e) => setEditPagIbig(formatPagIbigInput(e.target.value))}
+                  placeholder="1234-5678-9012"
+                  className="input-field font-mono text-sm"
+                />
+              </div>
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setEditingGovStaff(null)} className="btn-ghost text-xs">
+                  Cancel
+                </button>
+                <button type="submit" disabled={savingGovIds} className="btn-caramel text-xs">
+                  {savingGovIds ? 'Saving…' : 'Save Statutory IDs'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      <OnboardStaffModal
+        open={onboardModalOpen}
+        locations={locations}
+        existingStaff={staff}
+        onClose={() => setOnboardModalOpen(false)}
+        onSuccess={load}
+      />
+      <CompanyIdCardModal staff={selectedIdStaff} onClose={() => setSelectedIdStaff(null)} />
     </div>
   );
 };

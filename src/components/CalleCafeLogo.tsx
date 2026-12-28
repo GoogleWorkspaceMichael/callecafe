@@ -3,6 +3,8 @@ import React, { useId } from 'react';
 interface CalleCafeLogoProps {
   variant?: 'mark' | 'hero' | 'loader';
   tone?: 'light' | 'dark';
+  static?: boolean;
+  sizeClass?: string;
   className?: string;
 }
 
@@ -11,6 +13,8 @@ const SCRIPT_TEXT = 'Calle Cafe';
 export const CalleCafeLogo: React.FC<CalleCafeLogoProps> = ({
   variant = 'mark',
   tone = 'light',
+  static: isStatic = false,
+  sizeClass,
   className = ''
 }) => {
   const uid = useId().replace(/:/g, '');
@@ -29,11 +33,13 @@ export const CalleCafeLogo: React.FC<CalleCafeLogoProps> = ({
 
   const isLoader = variant === 'loader';
   const isHero = variant === 'hero';
-  const svgClass = isLoader
-    ? 'h-28 w-36'
-    : isHero
-      ? 'h-24 w-32 sm:h-28 sm:w-36'
-      : 'h-11 w-14 shrink-0';
+  const svgClass =
+    sizeClass ??
+    (isLoader
+      ? 'h-28 w-36'
+      : isHero
+        ? 'h-24 w-32 sm:h-28 sm:w-36'
+        : 'h-11 w-14 shrink-0');
 
   const CupEmblem = (
     <svg
@@ -76,7 +82,7 @@ export const CalleCafeLogo: React.FC<CalleCafeLogoProps> = ({
 
       {/* Stirring crema arcs clipped cleanly inside the coffee pool */}
       <g clipPath={`url(#${clipId})`}>
-        <g className={isLoader ? 'calle-swirl-fast' : 'calle-swirl'}>
+        <g className={isStatic ? undefined : isLoader ? 'calle-swirl-fast' : 'calle-swirl'}>
           <path
             d="M36 53 C44 33 71 25 90 36"
             stroke={swirlColor}
@@ -115,12 +121,12 @@ export const CalleCafeLogo: React.FC<CalleCafeLogoProps> = ({
           strokeWidth="1.6"
           strokeOpacity="0.65"
           fill="none"
-          className="calle-pin-ripple"
+          className={isStatic ? undefined : 'calle-pin-ripple'}
         />
       </g>
 
       {/* Center pointing location pin — hollow teardrop + inner ring */}
-      <g className="calle-pin-point">
+      <g className={isStatic ? undefined : 'calle-pin-point'}>
         <path
           d="M68 35 C56.4 35 47 44.3 47 55.7 C47 68.1 61.5 79.1 66.2 82.8 C67.3 83.6 68.7 83.6 69.8 82.8 C74.5 79.1 89 68.1 89 55.7 C89 44.3 79.6 35 68 35 Z"
           stroke={pinColor}
@@ -150,19 +156,23 @@ export const CalleCafeLogo: React.FC<CalleCafeLogoProps> = ({
         }}
         aria-label={SCRIPT_TEXT}
       >
-        {SCRIPT_TEXT.split('').map((char, idx) => (
-          <span
-            key={`${char}-${idx}`}
-            aria-hidden="true"
-            className="calle-letter-wave"
-            style={{
-              animationDelay: `${idx * 0.11}s`,
-              marginRight: char === ' ' ? '0.28em' : undefined
-            }}
-          >
-            {char === ' ' ? '\u00A0' : char}
-          </span>
-        ))}
+        {isStatic ? (
+          SCRIPT_TEXT
+        ) : (
+          SCRIPT_TEXT.split('').map((char, idx) => (
+            <span
+              key={`${char}-${idx}`}
+              aria-hidden="true"
+              className="calle-letter-wave"
+              style={{
+                animationDelay: `${idx * 0.11}s`,
+                marginRight: char === ' ' ? '0.28em' : undefined
+              }}
+            >
+              {char === ' ' ? '\u00A0' : char}
+            </span>
+          ))
+        )}
       </div>
       <p
         className="mt-0.5 text-[11px] sm:text-xs font-medium tracking-[0.14em] uppercase"

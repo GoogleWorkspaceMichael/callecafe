@@ -631,6 +631,19 @@ app.post('/api/staff/provision', async (req, res) => {
     const role = String(req.body?.role ?? 'Barista').trim();
     const branch = String(req.body?.branch ?? '').trim();
     const rate = Number(req.body?.rate ?? 0);
+    const rawType = String(req.body?.type ?? 'Regular').trim();
+    const employmentType: 'Regular' | 'Part-Time' = rawType === 'Part-Time' ? 'Part-Time' : 'Regular';
+    const allowedRestDays = new Set(['None', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']);
+    const rawRest = String(req.body?.restriction ?? 'None').trim();
+    const restriction = allowedRestDays.has(rawRest) ? rawRest : 'None';
+    const cleanGovId = (raw: unknown): string | null => {
+      if (typeof raw !== 'string') return null;
+      const trimmed = raw.trim().replace(/[^0-9A-Za-z-\s]/g, '').slice(0, 32);
+      return trimmed.length > 0 ? trimmed : null;
+    };
+    const sssNumber = cleanGovId(req.body?.sss_number);
+    const philhealthNumber = cleanGovId(req.body?.philhealth_number);
+    const pagibigNumber = cleanGovId(req.body?.pagibig_number);
     if (!isValidEmpId(empId) || !name || !branch) {
       return res.status(400).json({ error: 'Valid emp_id, name, and branch are required.' });
     }
@@ -647,7 +660,7 @@ app.post('/api/staff/provision', async (req, res) => {
     }
 
     const { appSecretKey } = getConfig();
-    const { error: insertErr } = await admin.from('staff').insert({
+    const staffRow: Record<string, unknown> = {
       emp_id: empId,
       auth_user_id: created.user.id,
       name: encodeName(name, appSecretKey),
@@ -657,11 +670,11 @@ app.post('/api/staff/provision', async (req, res) => {
       pay_type: 'Hourly',
       rate: Number.isFinite(rate) ? rate : 0,
       allowance: 0,
-      type: 'Regular',
+      type: employmentType,
       availability: {},
       pto_balance: 5,
       manager_id: 'CC-001',
-      restriction: 'None',
+      restriction,
       hire_date: todayIso(),
       reference_photo: null,
       security_question: null,
@@ -671,7 +684,12 @@ app.post('/api/staff/provision', async (req, res) => {
       strikes: 0,
       hustle_badges: 0,
       account_status: 'Active'
-    });
+    };
+    if (sssNumber !== null) staffRow.sss_number = sssNumber;
+    if (philhealthNumber !== null) staffRow.philhealth_number = philhealthNumber;
+    if (pagibigNumber !== null) staffRow.pagibig_number = pagibigNumber;
+
+    const { error: insertErr } = await admin.from('staff').insert(staffRow);
 
     if (insertErr) {
       await admin.auth.admin.deleteUser(created.user.id);

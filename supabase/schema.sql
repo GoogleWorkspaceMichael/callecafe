@@ -50,6 +50,9 @@ CREATE TABLE IF NOT EXISTS staff (
     manager_id TEXT,
     restriction TEXT DEFAULT 'None',
     hire_date DATE,
+    sss_number TEXT,
+    philhealth_number TEXT,
+    pagibig_number TEXT,
     reference_photo TEXT,
     security_question TEXT,
     trusted_devices JSONB DEFAULT '[]'::jsonb,
@@ -103,6 +106,8 @@ CREATE TABLE IF NOT EXISTS shift_logs (
     is_invalidated BOOLEAN DEFAULT FALSE,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_shift_logs_emp_date_unique ON shift_logs (emp_id, date);
 
 CREATE TABLE IF NOT EXISTS timesheets (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

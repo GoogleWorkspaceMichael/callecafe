@@ -33,7 +33,7 @@ const PAGE_META: Record<string, { title: string; subtitle: string }> = {
   finance: { title: 'Finance & Payroll Hub', subtitle: 'True cost-center P&L by worked branch, DOLE wage protection & cutoffs.' },
   monitor: { title: 'Activity Monitor', subtitle: 'Separate device login sessions and branch shift punch & break tracking.' },
   logistics: { title: 'Supply Chain & Maintenance ERP', subtitle: 'Store replenishment requests, deliveries & technician job orders.' },
-  approvals: { title: 'Global Approvals Inbox', subtitle: 'Multi-authorization matrix requiring unique Sub-Admin signatures.' },
+  approvals: { title: 'Approvals Workspace', subtitle: 'Role-separated approval lanes for Scheduling, Finance, HR & Management co-signs.' },
   recipes: { title: 'Recipe Book', subtitle: 'Confidential Calle Cafe beverage standards & watermarked PDF export.' }
 };
 
@@ -85,10 +85,10 @@ const MainRouter: React.FC = () => {
       pageSubtitle={meta.subtitle}
     >
       {activeView === 'portal' && <StaffPortalView />}
-      {activeView === 'manager' && <ManagerCommandView />}
+      {activeView === 'manager' && <ManagerCommandView onOpenApprovals={() => setActiveView('approvals')} />}
       {activeView === 'hr' && <HrHubView onOpenMonitor={() => setActiveView('monitor')} />}
       {activeView === 'finance' && <FinanceHubView onOpenMonitor={() => setActiveView('monitor')} />}
-      {activeView === 'monitor' && canAccessKiosk && <ActivityMonitorView />}
+      {activeView === 'monitor' && canAccessKiosk && <ActivityMonitorView onOpenApprovals={() => setActiveView('approvals')} />}
       {activeView === 'logistics' && <LogisticsView />}
       {activeView === 'approvals' && <ApprovalsView />}
       {activeView === 'recipes' && <RecipesView />}

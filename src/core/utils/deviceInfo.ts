@@ -77,3 +77,34 @@ export function todayManilaIso(now: Date = new Date()): string {
   const day = parts.find((p) => p.type === 'day')?.value ?? '01';
   return `${year}-${month}-${day}`;
 }
+
+/**
+ * Computes HH:mm (24-hour) in Asia/Manila time so punch timestamps stay consistent
+ * regardless of the device's system timezone.
+ */
+export function nowManilaHHMM(now: Date = new Date()): string {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Manila',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  }).formatToParts(now);
+  const rawHour = parts.find((p) => p.type === 'hour')?.value ?? '00';
+  const hour = rawHour === '24' ? '00' : rawHour.padStart(2, '0');
+  const minute = (parts.find((p) => p.type === 'minute')?.value ?? '00').padStart(2, '0');
+  return `${hour}:${minute}`;
+}
+
+/**
+ * Generates an RFC 4122 v4 UUID compatible with PostgreSQL UUID primary keys.
+ */
+export function generateUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = Math.floor(Math.random() * 16);
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}

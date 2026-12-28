@@ -19,6 +19,12 @@ import { ContingencySolver } from '../domain/scheduling/ContingencySolver';
 import { GatekeeperService } from '../domain/attendance/GatekeeperService';
 import { DisciplinarySweeper } from '../domain/attendance/DisciplinarySweeper';
 import { ApprovalExecutorRegistry } from '../domain/approvals/ApprovalExecutorRegistry';
+import { parseSchedulePublishPayload, sanitizeShiftForPayload } from '../domain/approvals/ScheduleApprovalHelper';
+import {
+  EARLY_OUT_APPROVED_NOTE,
+  parseEarlyOutFullPayPayload,
+  parseShiftInvalidatePayload
+} from '../domain/attendance/ShiftLogHelper';
 import type { IDataReader, IDataWriter } from '../core/interfaces/IDataIO';
 import type {
   ApprovalRecord, BranchShiftTemplate, Delivery, Grievance, Holiday, JobOrder,
@@ -53,8 +59,10 @@ if (supabaseClient) {
 export const primaryOfflineWriter = new OfflineQueueDecorator(primaryWriter, 'calle_primary_offline_queue');
 export const auditOfflineWriter = new OfflineQueueDecorator(auditMirrorWriter, 'calle_audit_offline_queue');
 
-/** Composite Dual-Write Orchestrator — pure TypeScript (Supabase/Demo + AuditMirrorWriter). */
-export const dualWriter = new CompositeDataWriter([primaryOfflineWriter, auditOfflineWriter]);
+/** Composite Dual-Write Orchestrator — primary DB must succeed; audit mirror runs alongside. */
+export const dualWriter = new CompositeDataWriter([primaryOfflineWriter, auditOfflineWriter], {
+  requirePrimarySuccess: true
+});
 
 export const repos = {
   locations: new DataRepository<Location>('locations', primaryReader, dualWriter),
@@ -100,9 +108,29 @@ for (const actionType of APPROVAL_ACTIONS) {
           ot_hrs: Number(record.payload.ot_hrs ?? 0)
         });
       } else if (actionType === 'PAYROLL_CUTOFF') {
-        const list = await repos.timesheets.list();
-        for (const ts of list.filter((t) => !t.is_paid)) {
+        const [list, allLogs] = await Promise.all([repos.timesheets.list(), repos.shiftLogs.list()]);
+        const invalidatedKeys = new Set(
+          allLogs.filter((l) => l.is_invalidated).map((l) => `${l.emp_id}::${l.date}`)
+        );
+        for (const ts of list.filter((t) => !t.is_paid && !invalidatedKeys.has(`${t.emp_id}::${t.date}`))) {
           await repos.timesheets.update('id', ts.id, { is_paid: true });
+        }
+      } else if (actionType === 'SHIFT_INVALIDATE') {
+        const parsed = parseShiftInvalidatePayload(record.payload);
+        if (parsed) {
+          const note = `INVALIDATED: ${parsed.reason || 'Tagged invalid by HR'}`;
+          await repos.shiftLogs.update('id', parsed.shift_log_id, {
+            is_invalidated: true,
+            hr_note: note
+          });
+          // Exclude any unpaid timesheet for that invalidated employee/day from payroll
+          const allTs = await repos.timesheets.list();
+          const matchingUnpaid = allTs.filter(
+            (t) => t.emp_id === parsed.emp_id && t.date === parsed.date && !t.is_paid
+          );
+          for (const ts of matchingUnpaid) {
+            await repos.timesheets.remove('id', ts.id);
+          }
         }
       } else if (actionType === 'LEAVE_ACTION' && typeof record.payload.leave_id === 'string') {
         await repos.leaves.update('id', record.payload.leave_id, {
@@ -112,6 +140,58 @@ for (const actionType of APPROVAL_ACTIONS) {
         await repos.staff.update('emp_id', record.payload.emp_id, { account_status: 'Suspended' });
       } else if (actionType === 'FORGIVE_UNDERTIME' && typeof record.payload.timesheet_id === 'string') {
         await repos.timesheets.update('id', record.payload.timesheet_id, { undertime_deduct: 0 });
+      } else if (actionType === 'EARLY_OUT_FULL_PAY') {
+        const parsed = parseEarlyOutFullPayPayload(record.payload);
+        if (parsed) {
+          await repos.shiftLogs.update('id', parsed.shift_log_id, {
+            hr_note: EARLY_OUT_APPROVED_NOTE
+          });
+          // Upgrade any matching unpaid timesheet for that employee/date to full 8-hour shift pay
+          const allTs = await repos.timesheets.list();
+          const matchingUnpaid = allTs.filter(
+            (t) => t.emp_id === parsed.emp_id && t.date === parsed.date && !t.is_paid
+          );
+          for (const ts of matchingUnpaid) {
+            const fullRegHrs = 8;
+            const rate = Number(ts.base_rate ?? 0);
+            const fullBasePay = Math.round(fullRegHrs * rate * 100) / 100;
+            const otPay = ts.ot_approved ? Math.round(Number(ts.ot_hrs ?? 0) * rate * 1.25 * 100) / 100 : 0;
+            const ndPay = Number(ts.nd_pay ?? 0);
+            const allowance = Number(ts.allowance ?? 0);
+            const deployAllow = Number(ts.deployment_allowance ?? 0);
+            const taxableGross = fullBasePay + otPay + ndPay + allowance;
+            const sss = Math.round(taxableGross * 0.045 * 100) / 100;
+            const phic = Math.round(taxableGross * 0.025 * 100) / 100;
+            const hdmf = Number(ts.hdmf_deduct ?? 5);
+            const lateDeduct = Number(ts.late_deduct ?? 0);
+            const grossPay = Math.round((taxableGross + deployAllow) * 100) / 100;
+            const netPay = Math.max(0, Math.round((grossPay - (sss + phic + hdmf + lateDeduct)) * 100) / 100);
+            await repos.timesheets.update('id', ts.id, {
+              reg_hrs: fullRegHrs,
+              undertime_deduct: 0,
+              gross_pay: grossPay,
+              sss_deduct: sss,
+              phic_deduct: phic,
+              net_pay: netPay,
+              note: EARLY_OUT_APPROVED_NOTE
+            });
+          }
+        }
+      } else if (actionType === 'PUBLISH_SCHEDULE') {
+        const parsed = parseSchedulePublishPayload(record.payload);
+        if (parsed && parsed.branch) {
+          const existingShifts = await repos.shifts.list();
+          const dateSet = new Set(parsed.dates);
+          const toReplace = existingShifts.filter(
+            (s) => s.branch === parsed.branch && dateSet.has(s.date)
+          );
+          for (const oldShift of toReplace) {
+            await repos.shifts.remove('id', oldShift.id);
+          }
+          for (const nextShift of parsed.shifts) {
+            await repos.shifts.insert(sanitizeShiftForPayload(nextShift));
+          }
+        }
       }
       await repos.approvals.update('id', record.id, { status: 'Approved' });
     }

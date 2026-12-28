@@ -213,6 +213,11 @@ export class CipherService implements ICryptoService {
     role: string;
     branch: string;
     rate: number;
+    type?: 'Regular' | 'Part-Time';
+    restriction?: string;
+    sss_number?: string | null;
+    philhealth_number?: string | null;
+    pagibig_number?: string | null;
   }): Promise<{ email: string; temporary_password: string }> {
     if (!this.remote) throw new Error('Supabase session required.');
     const res = await this.postJson<{ email?: string; temporary_password?: string; error?: string }>(

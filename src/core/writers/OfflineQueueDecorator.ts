@@ -24,8 +24,16 @@ export class OfflineQueueDecorator implements IDataWriter {
 
     const result = await this.inner.write(command);
     if (!result.success) {
-      await this.enqueue(command);
-      return { ...result, queuedOffline: true };
+      const errText = result.error ?? '';
+      const isNetworkFailure =
+        /failed to fetch|networkerror|load failed|network request failed|err_internet_disconnected|timeout|abort/i.test(
+          errText
+        );
+      if (isNetworkFailure) {
+        await this.enqueue(command);
+        return { ...result, queuedOffline: true };
+      }
+      return result;
     }
     return result;
   }
