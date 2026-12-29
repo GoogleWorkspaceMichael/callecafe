@@ -34,11 +34,14 @@ import {
   parseEarlyOutFullPayPayload,
   parseShiftInvalidatePayload
 } from '../../domain/attendance/ShiftLogHelper';
+import { parsePayrollCutoffPayload } from '../../domain/payroll/FinancePayrollHelper';
+import { previewLeavePtoImpact } from '../../domain/hr/TenurePtoEngine';
 import { formatMinutesDuration } from '../../domain/attendance/DailyFloorStatusHelper';
 import { weekdayOfIso } from '../../domain/scheduling/AutoScheduleEngine';
 import { classifyShiftBand, formatShiftBandLabel } from '../../domain/scheduling/ShiftRuleValidator';
-import type { ApprovalRecord, Location, Shift, ShiftLog, Staff } from '../../types/database.types';
+import type { ApprovalRecord, LeaveRequest, Location, Shift, ShiftLog, Staff } from '../../types/database.types';
 import { PunchPhotoAuditModal } from '../../components/PunchPhotoAuditModal';
+import { CardListSkeleton } from '../../components/Skeleton';
 import { TableAccessBanner, extractLoadErrorMessage } from '../../components/TableAccessBanner';
 
 type StatusFilter = 'Pending' | 'Approved' | 'Rejected' | 'All';
@@ -114,9 +117,11 @@ export const ApprovalsView: React.FC = () => {
   const [locations, setLocations] = useState<Location[]>([]);
   const [shiftLogs, setShiftLogs] = useState<ShiftLog[]>([]);
   const [staffList, setStaffList] = useState<Staff[]>([]);
+  const [leavesList, setLeavesList] = useState<LeaveRequest[]>([]);
   const [auditModalLog, setAuditModalLog] = useState<ShiftLog | null>(null);
   const [loadErrors, setLoadErrors] = useState<string[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [initialLoaded, setInitialLoaded] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const accessibleLanes = useMemo(
@@ -139,11 +144,12 @@ export const ApprovalsView: React.FC = () => {
     setLoading(true);
     try {
       const canInspectPhotos = Boolean(user && (user.role === 'HR' || user.role === 'Admin' || user.role === 'Finance' || user.role === 'Head Finance'));
-      const [aprRes, locRes, logRes, staffRes] = await Promise.allSettled([
+      const [aprRes, locRes, logRes, staffRes, lvRes] = await Promise.allSettled([
         repos.approvals.list(),
         repos.locations.list(),
         canInspectPhotos ? repos.shiftLogs.list() : Promise.resolve([] as ShiftLog[]),
-        repos.staff.list()
+        repos.staff.list(),
+        repos.leaves.list()
       ]);
       const errors: string[] = [];
       if (aprRes.status === 'fulfilled') {
@@ -163,9 +169,13 @@ export const ApprovalsView: React.FC = () => {
       if (staffRes.status === 'fulfilled') {
         setStaffList(staffRes.value);
       }
+      if (lvRes.status === 'fulfilled') {
+        setLeavesList(lvRes.value);
+      }
       setLoadErrors(errors);
     } finally {
       setLoading(false);
+      setInitialLoaded(true);
     }
   };
 
@@ -555,7 +565,9 @@ export const ApprovalsView: React.FC = () => {
       </section>
 
       {/* Queue Items */}
-      {visibleItems.length === 0 ? (
+      {!initialLoaded && loading ? (
+        <CardListSkeleton count={4} columns={2} />
+      ) : visibleItems.length === 0 ? (
         <section className="coffee-card p-8 text-center space-y-1">
           <p className="font-heading text-base font-bold text-espresso">
             No {statusFilter === 'All' ? '' : `${statusFilter.toLowerCase()} `}items in {laneMeta.label}
@@ -586,6 +598,10 @@ export const ApprovalsView: React.FC = () => {
             const earlyOutPayload =
               rec.action_type === 'EARLY_OUT_FULL_PAY'
                 ? parseEarlyOutFullPayPayload(rec.payload)
+                : null;
+            const payrollCutoffPayload =
+              rec.action_type === 'PAYROLL_CUTOFF'
+                ? parsePayrollCutoffPayload(rec.payload)
                 : null;
             const linkedShiftLog = invalidationPayload
               ? shiftLogs.find((l) => l.id === invalidationPayload.shift_log_id) ?? null
@@ -794,6 +810,67 @@ export const ApprovalsView: React.FC = () => {
                     )}
                   </div>
                 )}
+
+                {/* Payroll Cutoff Batch Summary */}
+                {payrollCutoffPayload && (
+                  <div className="pt-2 border-t border-stone-200 text-xs space-y-1">
+                    <p className="text-roast/85">
+                      <strong className="text-espresso">Scope:</strong>{' '}
+                      {payrollCutoffPayload.branch_filter === 'ALL' ? 'All Branches' : payrollCutoffPayload.branch_filter}
+                      {' · '}
+                      {payrollCutoffPayload.role_filter === 'ALL' ? 'All Roles' : payrollCutoffPayload.role_filter}
+                      {payrollCutoffPayload.date_start || payrollCutoffPayload.date_end
+                        ? ` · ${payrollCutoffPayload.date_start || 'Start'} to ${payrollCutoffPayload.date_end || 'Latest'}`
+                        : ' · All Unprocessed Dates'}
+                    </p>
+                    <p className="text-[11px] text-roast/70 tabular-nums">
+                      {payrollCutoffPayload.ready_log_ids.length} ready login(s)
+                      {payrollCutoffPayload.unpaid_timesheet_ids.length > 0
+                        ? ` · ${payrollCutoffPayload.unpaid_timesheet_ids.length} unpaid timesheet(s)`
+                        : ''}
+                      {payrollCutoffPayload.estimated_net_pay > 0
+                        ? ` · Est. Net Payout ₱${payrollCutoffPayload.estimated_net_pay.toLocaleString('en-PH', { minimumFractionDigits: 2 })}`
+                        : ''}
+                    </p>
+                    <p className="text-[11px] text-emerald-800 font-medium">
+                      Once 2/2 Finance signatures complete, approved logins finalize into Processed Payroll by Branch &amp; Role.
+                    </p>
+                  </div>
+                )}
+
+                {/* Leave Action PTO Deduction Preview */}
+                {rec.action_type === 'LEAVE_ACTION' && typeof rec.payload.leave_id === 'string' && (() => {
+                  const lv = leavesList.find((l) => l.id === rec.payload.leave_id);
+                  if (!lv) return null;
+                  const emp = staffList.find((s) => s.emp_id === lv.emp_id);
+                  const impact = emp ? previewLeavePtoImpact(emp.pto_balance, lv) : null;
+                  return (
+                    <div className="pt-2 border-t border-stone-200 text-xs space-y-1">
+                      <p className="text-roast/85">
+                        <strong className="text-espresso">{lv.type}</strong> ({lv.duration}) ·{' '}
+                        <span className="font-mono tabular-nums">
+                          {lv.end_date && lv.end_date > lv.start_date
+                            ? `${lv.start_date} → ${lv.end_date}`
+                            : lv.start_date}
+                        </span>
+                        {lv.is_paid ? ' · Paid' : ' · Unpaid'}
+                      </p>
+                      {impact && impact.deductDays > 0 && (
+                        <p
+                          className={`text-[11px] font-semibold tabular-nums ${
+                            impact.wouldOverdraft ? 'text-red-700' : 'text-emerald-800'
+                          }`}
+                        >
+                          {rec.status === 'Approved'
+                            ? `Deducted ${impact.deductDays}d PTO upon approval.`
+                            : impact.wouldOverdraft
+                            ? `Overdraft alert: needs ${impact.deductDays}d PTO (available ${impact.currentBalance}d).`
+                            : `Approving deducts ${impact.deductDays}d PTO (${impact.currentBalance}d → ${impact.projectedBalance}d).`}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {/* Action Footer */}
                 {rec.status === 'Pending' && (

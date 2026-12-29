@@ -2,9 +2,19 @@ import React, { useRef } from 'react';
 import { Coffee, Download, X } from 'lucide-react';
 import type { Recipe } from '../types/database.types';
 
+function splitLines(raw: string): string[] {
+  return raw
+    .split(/\r?\n/)
+    .map((l) => l.replace(/^\s*(?:[•\-*]|\d+[.)])\s*/, '').trim())
+    .filter(Boolean);
+}
+
 export const RecipePdfModal: React.FC<{ recipe: Recipe | null; onClose: () => void }> = ({ recipe, onClose }) => {
   const ref = useRef<HTMLDivElement | null>(null);
   if (!recipe) return null;
+
+  const ingredients = splitLines(recipe.ingredients);
+  const steps = splitLines(recipe.instructions);
 
   const exportPdf = async () => {
     if (!ref.current) return;
@@ -24,12 +34,17 @@ export const RecipePdfModal: React.FC<{ recipe: Recipe | null; onClose: () => vo
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-espresso/85 backdrop-blur-md p-4 overflow-y-auto safe-pt safe-pb">
       <div className="mx-auto mb-3 flex w-full max-w-[816px] items-center justify-between text-latte">
-        <span className="font-heading text-base font-bold">Confidential Recipe Sheet</span>
+        <span className="font-editorial text-lg font-bold">Confidential Recipe Folio</span>
         <div className="flex items-center gap-2">
           <button type="button" onClick={exportPdf} className="btn-caramel">
             <Download className="h-4 w-4" /> Export PDF
           </button>
-          <button type="button" onClick={onClose} aria-label="Close recipe" className="h-11 w-11 rounded-2xl bg-roast flex items-center justify-center hover:bg-caramel transition-colors">
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close recipe"
+            className="h-11 w-11 rounded-2xl bg-roast flex items-center justify-center hover:bg-caramel transition-colors"
+          >
             <X className="h-5 w-5" />
           </button>
         </div>
@@ -42,10 +57,10 @@ export const RecipePdfModal: React.FC<{ recipe: Recipe | null; onClose: () => vo
             position: 'relative',
             width: 816,
             minHeight: 1040,
-            background: '#fcfaf5',
-            border: '2px solid #3e2723',
+            background: '#FBF8F2',
+            border: '2px solid #3D2516',
             overflow: 'hidden',
-            color: '#3e2723'
+            color: '#1C0F0A'
           }}
         >
           <div
@@ -56,11 +71,12 @@ export const RecipePdfModal: React.FC<{ recipe: Recipe | null; onClose: () => vo
               alignItems: 'center',
               justifyContent: 'center',
               transform: 'rotate(-45deg)',
-              fontSize: 140,
+              fontSize: 132,
               fontWeight: 900,
-              color: 'rgba(0,0,0,0.05)',
+              color: 'rgba(61,37,22,0.045)',
               pointerEvents: 'none',
-              userSelect: 'none'
+              userSelect: 'none',
+              letterSpacing: 8
             }}
           >
             CONFIDENTIAL
@@ -68,39 +84,124 @@ export const RecipePdfModal: React.FC<{ recipe: Recipe | null; onClose: () => vo
 
           <div
             style={{
-              height: 400,
+              height: 360,
               width: '100%',
-              borderBottom: '4px solid #3e2723',
-              background: 'linear-gradient(135deg, #1C0F0A 0%, #3D2516 58%, #C67C4E 100%)',
+              borderBottom: '3px solid #3D2516',
+              background: 'linear-gradient(135deg, #1C0F0A 0%, #3D2516 58%, #6B4027 100%)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center'
             }}
           >
             {recipe.photo_b64 ? (
-              <img src={recipe.photo_b64} alt={recipe.name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+              <img
+                src={recipe.photo_b64}
+                alt={recipe.name}
+                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+              />
             ) : (
               <div style={{ textAlign: 'center', color: '#F1E9DB' }}>
-                <Coffee size={84} strokeWidth={1.3} style={{ margin: '0 auto 12px' }} />
-                <div style={{ fontFamily: 'Georgia, serif', letterSpacing: 4, fontSize: 14 }}>CALLE CAFE SIGNATURE ARCHIVE</div>
+                <Coffee size={76} strokeWidth={1.3} style={{ margin: '0 auto 12px', color: '#DFC4A2' }} />
+                <div style={{ fontFamily: "'Playfair Display', Georgia, serif", letterSpacing: 4, fontSize: 14 }}>
+                  CALLE CAFE HOUSE RECIPE ARCHIVE
+                </div>
               </div>
             )}
           </div>
 
           <div style={{ padding: '36px 48px', position: 'relative', zIndex: 1 }}>
-            <div style={{ textAlign: 'center', marginBottom: 32 }}>
-              <div style={{ fontSize: 46, fontWeight: 900, textTransform: 'uppercase', letterSpacing: 2, lineHeight: 1.05 }}>{recipe.name}</div>
-              <div style={{ fontSize: 16, letterSpacing: 5, marginTop: 8, color: '#C67C4E', fontWeight: 700 }}>{recipe.category}</div>
+            <div style={{ textAlign: 'center', marginBottom: 28, borderBottom: '1px solid #D9CCB8', paddingBottom: 20 }}>
+              <div style={{ fontSize: 12, letterSpacing: 4, color: '#C67C4E', fontWeight: 700, textTransform: 'uppercase' }}>
+                {recipe.category}
+              </div>
+              <div
+                style={{
+                  fontFamily: "'Playfair Display', Georgia, serif",
+                  fontSize: 42,
+                  fontWeight: 700,
+                  marginTop: 6,
+                  lineHeight: 1.1
+                }}
+              >
+                {recipe.name}
+              </div>
+              <div style={{ fontSize: 12, color: '#6B5242', marginTop: 10 }}>
+                Yield: {recipe.yield_note || '1 Standard Serving'} · Prep: {recipe.prep_time || '3–4 mins'} · Calle Cafe Confidential
+              </div>
             </div>
 
-            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '5%' }}>
-              <div style={{ width: '40%', fontFamily: "'Courier New', monospace", fontSize: 14, lineHeight: 1.8, whiteSpace: 'pre-wrap' }}>
-                <div style={{ fontWeight: 900, fontSize: 16, borderBottom: '2px solid #3e2723', paddingBottom: 6, marginBottom: 12 }}>INGREDIENTS</div>
-                {recipe.ingredients}
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: '6%' }}>
+              <div style={{ width: '40%', fontSize: 13.5, lineHeight: 1.75 }}>
+                <div
+                  style={{
+                    fontWeight: 800,
+                    fontSize: 12,
+                    letterSpacing: 2.5,
+                    borderBottom: '1.5px solid #3D2516',
+                    paddingBottom: 6,
+                    marginBottom: 14
+                  }}
+                >
+                  INGREDIENTS LEDGER
+                </div>
+                {ingredients.map((item, i) => (
+                  <div
+                    key={i}
+                    style={{
+                      padding: '6px 0',
+                      borderBottom: '1px solid #EAE0D2',
+                      fontVariantNumeric: 'tabular-nums'
+                    }}
+                  >
+                    • {item}
+                  </div>
+                ))}
               </div>
-              <div style={{ width: '55%', fontFamily: "'Courier New', monospace", fontSize: 14, lineHeight: 1.8, whiteSpace: 'pre-wrap' }}>
-                <div style={{ fontWeight: 900, fontSize: 16, borderBottom: '2px solid #3e2723', paddingBottom: 6, marginBottom: 12 }}>INSTRUCTIONS</div>
-                {recipe.instructions}
+              <div style={{ width: '54%', fontSize: 14, lineHeight: 1.75 }}>
+                <div
+                  style={{
+                    fontWeight: 800,
+                    fontSize: 12,
+                    letterSpacing: 2.5,
+                    borderBottom: '1.5px solid #3D2516',
+                    paddingBottom: 6,
+                    marginBottom: 14
+                  }}
+                >
+                  PREPARATION METHOD
+                </div>
+                {steps.map((step, i) => (
+                  <div key={i} style={{ display: 'flex', gap: 10, marginBottom: 12 }}>
+                    <span
+                      style={{
+                        fontFamily: "'Playfair Display', Georgia, serif",
+                        fontWeight: 700,
+                        color: '#C67C4E',
+                        minWidth: 26
+                      }}
+                    >
+                      {String(i + 1).padStart(2, '0')}.
+                    </span>
+                    <span>{step}</span>
+                  </div>
+                ))}
+
+                {recipe.serving_note && (
+                  <div
+                    style={{
+                      marginTop: 20,
+                      padding: '12px 0',
+                      borderTop: '1px solid #D9CCB8',
+                      borderBottom: '1px solid #D9CCB8',
+                      fontFamily: "'Playfair Display', Georgia, serif",
+                      fontStyle: 'italic',
+                      fontSize: 13.5,
+                      color: '#5A3E2E'
+                    }}
+                  >
+                    Serving Note: {recipe.serving_note}
+                  </div>
+                )}
               </div>
             </div>
           </div>

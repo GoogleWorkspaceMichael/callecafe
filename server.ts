@@ -89,6 +89,9 @@ const isValidEmpId = (empId: string): boolean =>
   empId.length >= 2 && empId.length <= 40 && /^[A-Z0-9_-]+$/.test(empId);
 
 const recoveryFailures = new Map<string, number>();
+const kioskExitFailures = new Map<string, { count: number; resetAt: number }>();
+const KIOSK_EXIT_MAX_ATTEMPTS = 5;
+const KIOSK_EXIT_WINDOW_MS = 5 * 60_000;
 
 const ensureAuthUserWithPassword = async (
   admin: SupabaseClient,
@@ -191,8 +194,42 @@ const authenticateBearer = async (
 };
 
 const app = express();
+app.set('trust proxy', 1);
 app.disable('x-powered-by');
 app.use(express.json({ limit: '1mb' }));
+
+const KIOSK_UNLOCK_ROLES = new Set([
+  'Admin',
+  'HR',
+  'Finance',
+  'Head Finance',
+  'Manager',
+  'Floor Manager',
+  'Supervisor',
+  'OIC'
+]);
+
+const normalizeClientIp = (raw: string | undefined | null): string => {
+  if (!raw) return '';
+  let ip = raw.split(',')[0].trim();
+  if (ip.startsWith('::ffff:')) ip = ip.slice(7);
+  if (ip === '::1') ip = '127.0.0.1';
+  return ip;
+};
+
+const isValidIpAddress = (ip: string): boolean => {
+  if (!ip || ip.length > 64) return false;
+  const ipv4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+  const ipv6 = /^[0-9a-fA-F:]+$/;
+  return ipv4.test(ip) || (ip.includes(':') && ipv6.test(ip));
+};
+
+const extractVerifiedClientIp = (req: Request): string => {
+  const fromExpress = normalizeClientIp(req.ip);
+  if (isValidIpAddress(fromExpress)) return fromExpress;
+  const fromSocket = normalizeClientIp(req.socket?.remoteAddress);
+  return isValidIpAddress(fromSocket) ? fromSocket : '';
+};
 
 const getServiceKeyType = (): 'service_role' | 'sb_secret' | 'anon_or_wrong_jwt' | 'missing' | 'unknown' => {
   const key = getConfig().serviceRoleKey;
@@ -699,6 +736,240 @@ app.post('/api/staff/provision', async (req, res) => {
     return res.json({ result: 'ok', email, temporary_password: temporaryPassword });
   } catch (err) {
     return res.status(500).json({ error: err instanceof Error ? err.message : 'Provisioning failed.' });
+  }
+});
+
+// ----------------------------------------------------------------------------
+// ANTI-SPOOFING STORE WI-FI IP CHECK & KIOSK EXIT VERIFICATION
+// ----------------------------------------------------------------------------
+app.get('/api/network/verify-wifi', async (req, res) => {
+  const auth = await authenticateBearer(req, res);
+  if (!auth) return;
+
+  const branch = typeof req.query?.branch === 'string' ? req.query.branch.trim() : '';
+  const clientIp = extractVerifiedClientIp(req);
+  if (!branch) {
+    return res.status(400).json({ allowed: false, clientIp, configured: false, message: 'Branch name is required.' });
+  }
+  if (!clientIp) {
+    return res.status(400).json({
+      allowed: false,
+      clientIp: '',
+      configured: false,
+      message: 'Unable to determine your network IP address.'
+    });
+  }
+
+  try {
+    const admin = createAdminClient();
+    const { data: loc, error } = await admin
+      .from('locations')
+      .select('id, name, allowed_wifi_ips')
+      .eq('name', branch)
+      .maybeSingle();
+
+    if (error) {
+      const missingCol = /allowed_wifi_ips|column|schema cache/i.test(error.message);
+      return res.status(missingCol ? 503 : 500).json({
+        allowed: false,
+        clientIp,
+        configured: false,
+        needsSqlMigration: missingCol,
+        message: missingCol
+          ? 'Store Wi-Fi IP column is not enabled in Supabase yet. Run the updated security_hardening.sql snippet to add allowed_wifi_ips to public.locations.'
+          : error.message
+      });
+    }
+
+    if (!loc) {
+      return res.status(404).json({
+        allowed: false,
+        clientIp,
+        configured: false,
+        message: `Branch "${branch}" was not found.`
+      });
+    }
+
+    const allowedIps = Array.isArray(loc.allowed_wifi_ips)
+      ? loc.allowed_wifi_ips.map((ip: unknown) => normalizeClientIp(String(ip))).filter(isValidIpAddress)
+      : [];
+
+    if (allowedIps.length === 0) {
+      return res.json({
+        allowed: false,
+        clientIp,
+        configured: false,
+        allowedIps: [],
+        branch: loc.name,
+        message: `Store Wi-Fi IP is not registered yet for ${loc.name}. Ask a Manager or Admin on the store Wi-Fi to click "Sync Branch Wi-Fi IP".`
+      });
+    }
+
+    const matched = allowedIps.includes(clientIp);
+    return res.json({
+      allowed: matched,
+      clientIp,
+      configured: true,
+      allowedIps,
+      branch: loc.name,
+      message: matched
+        ? `Connected to ${loc.name} Store Wi-Fi (${clientIp}).`
+        : `Not connected to ${loc.name} Store Wi-Fi. Connect your device to the café Wi-Fi (current IP: ${clientIp}) or punch on the Store Kiosk.`
+    });
+  } catch (err) {
+    return res.status(500).json({
+      allowed: false,
+      clientIp,
+      configured: false,
+      message: err instanceof Error ? err.message : 'Unable to verify Store Wi-Fi IP.'
+    });
+  }
+});
+
+app.post('/api/locations/sync-wifi-ip', async (req, res) => {
+  const auth = await authenticateBearer(req, res);
+  if (!auth) return;
+
+  const branch = typeof req.body?.branch === 'string' ? req.body.branch.trim() : '';
+  const mode = req.body?.mode === 'add' || req.body?.mode === 'remove' ? req.body.mode : 'replace';
+  const targetRemoveIp = typeof req.body?.ip === 'string' ? normalizeClientIp(req.body.ip) : '';
+  const clientIp = extractVerifiedClientIp(req);
+
+  if (!branch) {
+    return res.status(400).json({ ok: false, error: 'Branch name is required.' });
+  }
+  if (mode !== 'remove' && !clientIp) {
+    return res.status(400).json({ ok: false, error: 'Could not detect your current public Wi-Fi IP.' });
+  }
+  if (mode === 'remove' && !isValidIpAddress(targetRemoveIp)) {
+    return res.status(400).json({ ok: false, error: 'Valid IP address is required to remove.' });
+  }
+
+  try {
+    const admin = createAdminClient();
+    const { data: caller } = await admin
+      .from('staff')
+      .select('role, account_status')
+      .eq('auth_user_id', auth.userId)
+      .maybeSingle();
+
+    if (!caller || caller.account_status === 'Suspended' || !KIOSK_UNLOCK_ROLES.has(caller.role)) {
+      return res.status(403).json({ ok: false, error: 'Manager, OIC, Supervisor, HR, Finance, or Admin role required.' });
+    }
+
+    const { data: loc, error: readErr } = await admin
+      .from('locations')
+      .select('id, name, allowed_wifi_ips')
+      .eq('name', branch)
+      .maybeSingle();
+
+    if (readErr) {
+      const missingCol = /allowed_wifi_ips|column|schema cache/i.test(readErr.message);
+      return res.status(missingCol ? 503 : 500).json({
+        ok: false,
+        error: missingCol
+          ? 'Run the updated supabase/security_hardening.sql migration to add allowed_wifi_ips to public.locations.'
+          : readErr.message
+      });
+    }
+    if (!loc) {
+      return res.status(404).json({ ok: false, error: `Branch "${branch}" not found.` });
+    }
+
+    const existing = Array.isArray(loc.allowed_wifi_ips)
+      ? loc.allowed_wifi_ips.map((ip: unknown) => normalizeClientIp(String(ip))).filter(isValidIpAddress)
+      : [];
+
+    let nextIps: string[];
+    if (mode === 'replace') {
+      nextIps = [clientIp];
+    } else if (mode === 'add') {
+      nextIps = Array.from(new Set([...existing, clientIp])).slice(0, 10);
+    } else {
+      nextIps = existing.filter((ip) => ip !== targetRemoveIp);
+    }
+
+    const { error: updateErr } = await admin
+      .from('locations')
+      .update({ allowed_wifi_ips: nextIps })
+      .eq('id', loc.id);
+
+    if (updateErr) {
+      return res.status(400).json({ ok: false, error: updateErr.message });
+    }
+
+    return res.json({
+      ok: true,
+      branch: loc.name,
+      clientIp,
+      allowed_wifi_ips: nextIps
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Unable to sync Store Wi-Fi IP.' });
+  }
+});
+
+app.post('/api/kiosk/verify-exit-password', async (req, res) => {
+  const auth = await authenticateBearer(req, res);
+  if (!auth) return;
+
+  const empId = normalizeEmpId(req.body?.emp_id);
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  if (!isValidEmpId(empId) || password.length < 1 || password.length > 128) {
+    return res.status(400).json({ ok: false, error: 'Valid Manager Employee ID and password are required.' });
+  }
+
+  const nowMs = Date.now();
+  const throttleKey = `${auth.userId}:${empId}`;
+  const failEntry = kioskExitFailures.get(throttleKey);
+  if (failEntry && failEntry.resetAt > nowMs && failEntry.count >= KIOSK_EXIT_MAX_ATTEMPTS) {
+    return res.status(429).json({
+      ok: false,
+      error: 'Too many failed exit attempts. Please wait 5 minutes or scan an authorized Manager ID QR.'
+    });
+  }
+
+  try {
+    const admin = createAdminClient();
+    const { data: targetStaff, error: staffErr } = await admin
+      .from('staff')
+      .select('emp_id, name, role, account_status, is_locked')
+      .ilike('emp_id', empId)
+      .maybeSingle();
+
+    if (staffErr) return res.status(500).json({ ok: false, error: staffErr.message });
+    if (!targetStaff) return res.status(401).json({ ok: false, error: 'Invalid Manager Employee ID or password.' });
+    if (targetStaff.is_locked || targetStaff.account_status === 'Suspended') {
+      return res.status(403).json({ ok: false, error: 'This manager account is suspended or locked.' });
+    }
+    if (!KIOSK_UNLOCK_ROLES.has(targetStaff.role)) {
+      return res.status(403).json({ ok: false, error: 'Manager, OIC, Supervisor, HR, Finance, or Admin role required to exit Kiosk.' });
+    }
+
+    const { supabaseUrl, anonKey, appSecretKey } = getConfig();
+    const ephemeralAuth = createClient(supabaseUrl, anonKey, {
+      auth: { autoRefreshToken: false, persistSession: false }
+    });
+    const { error: signInErr } = await ephemeralAuth.auth.signInWithPassword({
+      email: emailForEmp(targetStaff.emp_id),
+      password
+    });
+
+    if (signInErr) {
+      const nextCount = failEntry && failEntry.resetAt > nowMs ? failEntry.count + 1 : 1;
+      kioskExitFailures.set(throttleKey, { count: nextCount, resetAt: nowMs + KIOSK_EXIT_WINDOW_MS });
+      return res.status(401).json({ ok: false, error: 'Incorrect password.' });
+    }
+
+    kioskExitFailures.delete(throttleKey);
+    return res.json({
+      ok: true,
+      emp_id: targetStaff.emp_id,
+      role: targetStaff.role,
+      managerName: decodeName(targetStaff.name, appSecretKey) || targetStaff.emp_id
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Verification failed.' });
   }
 });
 

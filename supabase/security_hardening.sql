@@ -28,7 +28,8 @@ END $$;
 ALTER TABLE locations
   ADD COLUMN IF NOT EXISTS latitude DOUBLE PRECISION,
   ADD COLUMN IF NOT EXISTS longitude DOUBLE PRECISION,
-  ADD COLUMN IF NOT EXISTS geofence_radius_m INT DEFAULT 20;
+  ADD COLUMN IF NOT EXISTS geofence_radius_m INT DEFAULT 20,
+  ADD COLUMN IF NOT EXISTS allowed_wifi_ips TEXT[] DEFAULT '{}';
 
 -- Move sensitive fields out of client-readable staff rows (lock with zero client policies)
 CREATE TABLE IF NOT EXISTS staff_secrets (
@@ -477,6 +478,9 @@ DECLARE
   v_inv_emp      TEXT;
   v_inv_date     DATE;
   v_inv_reason   TEXT;
+  v_leave_rec    leaves%ROWTYPE;
+  v_leave_days   NUMERIC;
+  v_next_status  TEXT;
 BEGIN
   PERFORM set_config('calle.trusted_rpc', 'on', true);
 
@@ -517,6 +521,13 @@ BEGIN
       UPDATE timesheets t
       SET is_paid = TRUE
       WHERE t.is_paid = FALSE
+        AND (
+          jsonb_typeof(v_rec.payload->'unpaid_timesheet_ids') IS DISTINCT FROM 'array'
+          OR jsonb_array_length(v_rec.payload->'unpaid_timesheet_ids') = 0
+          OR t.id::text IN (
+            SELECT jsonb_array_elements_text(v_rec.payload->'unpaid_timesheet_ids')
+          )
+        )
         AND NOT EXISTS (
           SELECT 1
           FROM public.shift_logs sl
@@ -552,8 +563,34 @@ BEGIN
         AND date = v_inv_date
         AND is_paid = FALSE;
     ELSIF v_rec.action_type = 'LEAVE_ACTION' THEN
-      UPDATE leaves SET status = COALESCE(v_rec.payload->>'status', 'Approved')
-      WHERE id = (v_rec.payload->>'leave_id')::uuid;
+      v_next_status := COALESCE(v_rec.payload->>'status', 'Approved');
+      SELECT * INTO v_leave_rec
+      FROM public.leaves
+      WHERE id = (v_rec.payload->>'leave_id')::uuid
+      FOR UPDATE;
+      IF FOUND THEN
+        UPDATE public.leaves
+        SET status = v_next_status
+        WHERE id = v_leave_rec.id;
+
+        IF v_leave_rec.status <> 'Approved'
+           AND v_next_status = 'Approved'
+           AND COALESCE(v_leave_rec.is_paid, FALSE) = TRUE
+           AND COALESCE(v_leave_rec.type, '') <> 'Schedule Request' THEN
+          v_leave_days := GREATEST(
+            0,
+            (COALESCE(v_leave_rec.end_date, v_leave_rec.start_date) - v_leave_rec.start_date) + 1
+          );
+          IF COALESCE(v_leave_rec.duration, 'Full') = 'Half' THEN
+            v_leave_days := ROUND((v_leave_days * 0.5)::numeric, 2);
+          END IF;
+          IF v_leave_days > 0 THEN
+            UPDATE public.staff
+            SET pto_balance = GREATEST(0, ROUND((COALESCE(pto_balance, 0) - v_leave_days)::numeric, 2))
+            WHERE emp_id = v_leave_rec.emp_id;
+          END IF;
+        END IF;
+      END IF;
     ELSIF v_rec.action_type = 'SHIFT_INVALIDATE' THEN
       v_shift_log_id := (v_rec.payload->>'shift_log_id')::uuid;
       v_inv_reason := COALESCE(NULLIF(BTRIM(v_rec.payload->>'reason'), ''), 'Tagged invalid by HR');

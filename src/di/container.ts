@@ -25,6 +25,15 @@ import {
   parseEarlyOutFullPayPayload,
   parseShiftInvalidatePayload
 } from '../domain/attendance/ShiftLogHelper';
+import {
+  buildTimesheetFromUnprocessedRow,
+  classifyUnprocessedShiftLogs,
+  parsePayrollCutoffPayload
+} from '../domain/payroll/FinancePayrollHelper';
+import {
+  applyPtoDeduction,
+  calculateLeavePtoDeduction
+} from '../domain/hr/TenurePtoEngine';
 import type { IDataReader, IDataWriter } from '../core/interfaces/IDataIO';
 import type {
   ApprovalRecord, BranchShiftTemplate, Delivery, Grievance, Holiday, JobOrder,
@@ -108,12 +117,59 @@ for (const actionType of APPROVAL_ACTIONS) {
           ot_hrs: Number(record.payload.ot_hrs ?? 0)
         });
       } else if (actionType === 'PAYROLL_CUTOFF') {
-        const [list, allLogs] = await Promise.all([repos.timesheets.list(), repos.shiftLogs.list()]);
+        const [allTimesheets, allLogs, allStaff, allLocations, allShifts, allLeaves, allHolidays] =
+          await Promise.all([
+            repos.timesheets.list(),
+            repos.shiftLogs.list(),
+            repos.staff.list(),
+            repos.locations.list(),
+            repos.shifts.list(),
+            repos.leaves.list(),
+            repos.holidays.list()
+          ]);
         const invalidatedKeys = new Set(
           allLogs.filter((l) => l.is_invalidated).map((l) => `${l.emp_id}::${l.date}`)
         );
-        for (const ts of list.filter((t) => !t.is_paid && !invalidatedKeys.has(`${t.emp_id}::${t.date}`))) {
+        const batch = parsePayrollCutoffPayload(record.payload);
+        const hasScopedBatch = Boolean(
+          batch && (batch.ready_log_ids.length > 0 || batch.unpaid_timesheet_ids.length > 0)
+        );
+        const scopedTsIds = new Set(batch?.unpaid_timesheet_ids ?? []);
+        const scopedLogIds = new Set(batch?.ready_log_ids ?? []);
+
+        // 1) Mark eligible unpaid Timesheets as paid
+        const existingTsKeys = new Set(allTimesheets.map((t) => `${t.emp_id}::${t.date}`));
+        for (const ts of allTimesheets) {
+          if (ts.is_paid) continue;
+          if (invalidatedKeys.has(`${ts.emp_id}::${ts.date}`)) continue;
+          if (hasScopedBatch && !scopedTsIds.has(ts.id)) continue;
           await repos.timesheets.update('id', ts.id, { is_paid: true });
+        }
+
+        // 2) Materialize finalized paid Timesheets from completed ready ShiftLogs not yet in timesheets
+        const unprocessedRows = classifyUnprocessedShiftLogs({
+          shiftLogs: allLogs,
+          timesheets: allTimesheets,
+          staff: allStaff,
+          locations: allLocations,
+          shifts: allShifts,
+          leaves: allLeaves,
+          holidays: allHolidays,
+          decryptName: (raw) => cipherService.decryptName(raw),
+          payrollCalculator,
+          regionalWageResolver
+        });
+
+        for (const row of unprocessedRows) {
+          if (!row.canCutoff) continue;
+          if (hasScopedBatch && !scopedLogIds.has(row.log.id)) continue;
+          const dayKey = `${row.empId}::${row.log.date}`;
+          if (invalidatedKeys.has(dayKey) || existingTsKeys.has(dayKey)) continue;
+          const nextTs = buildTimesheetFromUnprocessedRow(row);
+          if (nextTs) {
+            await repos.timesheets.insert(nextTs);
+            existingTsKeys.add(dayKey);
+          }
         }
       } else if (actionType === 'SHIFT_INVALIDATE') {
         const parsed = parseShiftInvalidatePayload(record.payload);
@@ -133,9 +189,23 @@ for (const actionType of APPROVAL_ACTIONS) {
           }
         }
       } else if (actionType === 'LEAVE_ACTION' && typeof record.payload.leave_id === 'string') {
+        const nextStatus = (record.payload.status as LeaveRequest['status']) ?? 'Approved';
+        const allLeaves = await repos.leaves.list();
+        const targetLeave = allLeaves.find((l) => l.id === record.payload.leave_id);
         await repos.leaves.update('id', record.payload.leave_id, {
-          status: (record.payload.status as LeaveRequest['status']) ?? 'Approved'
+          status: nextStatus
         });
+        if (targetLeave && targetLeave.status !== 'Approved' && nextStatus === 'Approved') {
+          const deductDays = calculateLeavePtoDeduction(targetLeave);
+          if (deductDays > 0) {
+            const allStaff = await repos.staff.list();
+            const emp = allStaff.find((s) => s.emp_id === targetLeave.emp_id);
+            if (emp) {
+              const nextBalance = applyPtoDeduction(emp.pto_balance, deductDays);
+              await repos.staff.update('emp_id', emp.emp_id, { pto_balance: nextBalance });
+            }
+          }
+        }
       } else if (actionType === 'STAFF_TERMINATE' && typeof record.payload.emp_id === 'string') {
         await repos.staff.update('emp_id', record.payload.emp_id, { account_status: 'Suspended' });
       } else if (actionType === 'FORGIVE_UNDERTIME' && typeof record.payload.timesheet_id === 'string') {

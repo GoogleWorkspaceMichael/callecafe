@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Bell, CalendarPlus, Camera, CheckCircle2, Clock, FileText, Flame, IdCard, MapPin, QrCode, Shield, Upload } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Bell, CalendarPlus, Camera, CheckCircle2, Clock, FileText, Flame, Gift, IdCard, MapPin, QrCode, Shield, Upload, Wifi } from 'lucide-react';
 import Swal from 'sweetalert2';
 import { useAuth } from '../../context/AuthContext';
 import { ANIMAL_ALIASES, CORPORATE_ROLES, PAYROLL_CONSTANTS } from '../../config/constants';
@@ -9,7 +9,7 @@ import {
   buildDailyPunchPlan,
   buildEarlyOutFullPayApprovalRecord,
   checkStorePunchGeofence,
-  findDailyShiftLog,
+  findActiveOrTodayShiftLog,
   punchRequiresGps,
   punchRequiresPhoto,
   resolvePunchPhotoUrl,
@@ -22,13 +22,21 @@ import {
   type EarlyTimeOutEvaluation
 } from '../../domain/attendance/DailyFloorStatusHelper';
 import { verifyBranchQrPayload } from '../../domain/attendance/QrAttendanceHelper';
-import type { LeaveRequest, Location, Memo, Shift, ShiftLog, Timesheet } from '../../types/database.types';
+import { verifyBranchStoreWifi } from '../../core/adapters/NetworkVerificationService';
+import {
+  computeTenurePtoProfile,
+  previewLeavePtoImpact
+} from '../../domain/hr/TenurePtoEngine';
+import { computeThirteenthMonthReport } from '../../domain/payroll/ThirteenthMonthEngine';
+import type { LeaveRequest, Location, Memo, Shift, ShiftLog, Staff, Timesheet } from '../../types/database.types';
 import { PayslipModal } from '../../components/PayslipModal';
 import { CameraCaptureModal } from '../../components/CameraCaptureModal';
 import { CompanyIdCardModal } from '../../components/CompanyIdCardModal';
 import { EarlyLogoutModal } from '../../components/EarlyLogoutModal';
 import { PunchStatusToast, type PunchToastState } from '../../components/PunchStatusToast';
 import { QrScannerModal } from '../../components/QrScannerModal';
+import { PortalHeroSkeleton } from '../../components/Skeleton';
+import { KpiIconBadge } from '../../components/KpiIconBadge';
 import { TableAccessBanner, extractLoadErrorMessage } from '../../components/TableAccessBanner';
 import { formatManilaTime } from '../../core/utils/timeFormat';
 
@@ -82,17 +90,18 @@ export const StaffPortalView: React.FC = () => {
   const [camOpen, setCamOpen] = useState(false);
   const [pendingAction, setPendingAction] = useState<PunchAction | null>(null);
   const [pendingBranchOverride, setPendingBranchOverride] = useState<string | null>(null);
-  const [pendingQrVerified, setPendingQrVerified] = useState(false);
+  const [pendingQrPayload, setPendingQrPayload] = useState<string | null>(null);
   const [punchBusy, setPunchBusy] = useState(false);
   const [punchToast, setPunchToast] = useState<PunchToastState | null>(null);
   const [qrScanOpen, setQrScanOpen] = useState(false);
-  const [verifiedQrBranch, setVerifiedQrBranch] = useState<string | null>(null);
+  const [queuedQrAction, setQueuedQrAction] = useState<PunchAction | null>(null);
+  const [verifiedQr, setVerifiedQr] = useState<{ branch: string; rawPayload: string } | null>(null);
   const [earlyOutPrompt, setEarlyOutPrompt] = useState<{
     evalRes: EarlyTimeOutEvaluation;
     scheduledStart: string;
     scheduledEnd: string;
     branchOverride: string | null;
-    viaQr: boolean;
+    qrPayload: string | null;
   } | null>(null);
   const [pendingEarlyOut, setPendingEarlyOut] = useState<{
     reason: string;
@@ -101,6 +110,8 @@ export const StaffPortalView: React.FC = () => {
     scheduledEnd: string;
   } | null>(null);
   const [loadErrors, setLoadErrors] = useState<string[]>([]);
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [liveStaffProfile, setLiveStaffProfile] = useState<Staff | null>(null);
 
   const showToast = useCallback((status: PunchToastState['status'], title: string, detail?: string) => {
     setPunchToast({ id: Date.now() + Math.random(), status, title, detail });
@@ -116,53 +127,64 @@ export const StaffPortalView: React.FC = () => {
   // Forms
   const [leaveType, setLeaveType] = useState<LeaveRequest['type']>('Schedule Request');
   const [schedulePref, setSchedulePref] = useState<'Morning' | 'Mid' | 'Closing' | 'Overnight' | 'Rest Day'>('Morning');
+  const [leaveDuration, setLeaveDuration] = useState<'Full' | 'Half'>('Full');
   const [leaveDate, setLeaveDate] = useState(todayManilaIso());
+  const [leaveEndDate, setLeaveEndDate] = useState(todayManilaIso());
   const [leaveReason, setLeaveReason] = useState('');
   const [safeCategory, setSafeCategory] = useState('Workload');
   const [safeMessage, setSafeMessage] = useState('');
 
   const load = async () => {
     if (!user) return;
-    const [locRes, lgRes, sftRes, tsRes, lvRes, mmRes] = await Promise.allSettled([
-      repos.locations.list(),
-      repos.shiftLogs.list(),
-      repos.shifts.list(),
-      repos.timesheets.list(),
-      repos.leaves.list(),
-      repos.memos.list()
-    ]);
-    const errors: string[] = [];
-    if (locRes.status === 'fulfilled') {
-      setLocations(locRes.value);
-      setPunchBranch((prev) => {
-        if (prev && locRes.value.some((l) => l.name === prev)) return prev;
-        if (locRes.value.some((l) => l.name === user.branch)) return user.branch;
-        return locRes.value[0]?.name ?? user.branch;
-      });
-    } else {
-      errors.push(extractLoadErrorMessage('locations', locRes.reason));
-    }
+    try {
+      const [locRes, lgRes, sftRes, tsRes, lvRes, mmRes, stRes] = await Promise.allSettled([
+        repos.locations.list(),
+        repos.shiftLogs.list(),
+        repos.shifts.list(),
+        repos.timesheets.list(),
+        repos.leaves.list(),
+        repos.memos.list(),
+        repos.staff.list()
+      ]);
+      const errors: string[] = [];
+      if (locRes.status === 'fulfilled') {
+        setLocations(locRes.value);
+        setPunchBranch((prev) => {
+          if (prev && locRes.value.some((l) => l.name === prev)) return prev;
+          if (locRes.value.some((l) => l.name === user.branch)) return user.branch;
+          return locRes.value[0]?.name ?? user.branch;
+        });
+      } else {
+        errors.push(extractLoadErrorMessage('locations', locRes.reason));
+      }
 
-    if (lgRes.status === 'fulfilled') {
-      const own = lgRes.value
-        .filter((l) => l.emp_id === user.emp_id)
-        .sort((a, b) => b.date.localeCompare(a.date) || (b.time_in ?? '').localeCompare(a.time_in ?? ''));
-      setLogs(own);
-    } else {
-      errors.push(extractLoadErrorMessage('shift_logs', lgRes.reason));
-    }
+      if (lgRes.status === 'fulfilled') {
+        const own = lgRes.value
+          .filter((l) => l.emp_id === user.emp_id)
+          .sort((a, b) => b.date.localeCompare(a.date) || (b.time_in ?? '').localeCompare(a.time_in ?? ''));
+        setLogs(own);
+      } else {
+        errors.push(extractLoadErrorMessage('shift_logs', lgRes.reason));
+      }
 
-    if (sftRes.status === 'fulfilled') {
-      setShifts(sftRes.value.filter((s) => s.emp_id === user.emp_id && !s.is_standby));
-    }
+      if (sftRes.status === 'fulfilled') {
+        setShifts(sftRes.value.filter((s) => s.emp_id === user.emp_id && !s.is_standby));
+      }
 
-    if (tsRes.status === 'fulfilled') setTimesheets(tsRes.value.filter((t) => t.emp_id === user.emp_id));
-    else errors.push(extractLoadErrorMessage('timesheets', tsRes.reason));
-    if (lvRes.status === 'fulfilled') setLeaves(lvRes.value.filter((l) => l.emp_id === user.emp_id));
-    else errors.push(extractLoadErrorMessage('leaves', lvRes.reason));
-    if (mmRes.status === 'fulfilled') setMemos(mmRes.value.filter((m) => m.emp_id === user.emp_id));
-    else errors.push(extractLoadErrorMessage('memos', mmRes.reason));
-    setLoadErrors(errors);
+      if (tsRes.status === 'fulfilled') setTimesheets(tsRes.value.filter((t) => t.emp_id === user.emp_id));
+      else errors.push(extractLoadErrorMessage('timesheets', tsRes.reason));
+      if (lvRes.status === 'fulfilled') setLeaves(lvRes.value.filter((l) => l.emp_id === user.emp_id));
+      else errors.push(extractLoadErrorMessage('leaves', lvRes.reason));
+      if (mmRes.status === 'fulfilled') setMemos(mmRes.value.filter((m) => m.emp_id === user.emp_id));
+      else errors.push(extractLoadErrorMessage('memos', mmRes.reason));
+      if (stRes.status === 'fulfilled') {
+        const fresh = stRes.value.find((s) => s.emp_id === user.emp_id) ?? null;
+        if (fresh) setLiveStaffProfile(fresh);
+      }
+      setLoadErrors(errors);
+    } finally {
+      setInitialLoading(false);
+    }
   };
 
   useEffect(() => { load(); }, [user?.emp_id]);
@@ -237,13 +259,52 @@ export const StaffPortalView: React.FC = () => {
     }
   };
 
+  const effectiveStaff = liveStaffProfile ?? user;
+  const today = todayManilaIso();
+  const currentYear = Number(today.slice(0, 4)) || new Date().getFullYear();
+
+  const tenureProfile = useMemo(
+    () => (effectiveStaff ? computeTenurePtoProfile(effectiveStaff, leaves, today) : null),
+    [effectiveStaff, leaves, today]
+  );
+
+  const personalThirteenth = useMemo(() => {
+    if (!effectiveStaff) return null;
+    const report = computeThirteenthMonthReport({
+      year: currentYear,
+      staff: [effectiveStaff],
+      timesheets,
+      includeUnprocessedPreview: false,
+      decryptName: (raw) => cipherService.decryptName(raw),
+      referenceDateIso: today
+    });
+    return report.rows[0] ?? null;
+  }, [effectiveStaff, timesheets, currentYear, today]);
+
+  const isScheduleReqDraft = leaveType === 'Schedule Request';
+  const effectiveDraftEnd = isScheduleReqDraft ? leaveDate : (leaveEndDate >= leaveDate ? leaveEndDate : leaveDate);
+  const draftIsPaid = leaveType === 'Vacation' || leaveType === 'Flexi-Shift' || leaveType === 'Sick';
+  const draftPtoImpact = useMemo(
+    () =>
+      previewLeavePtoImpact(tenureProfile?.currentBalance ?? user?.pto_balance ?? 0, {
+        type: leaveType,
+        is_paid: draftIsPaid && !isScheduleReqDraft,
+        start_date: leaveDate,
+        end_date: effectiveDraftEnd,
+        duration: isScheduleReqDraft ? schedulePref : leaveDuration
+      }),
+    [tenureProfile?.currentBalance, user?.pto_balance, leaveType, draftIsPaid, isScheduleReqDraft, leaveDate, effectiveDraftEnd, schedulePref, leaveDuration]
+  );
+
   if (!user) return null;
+  if (initialLoading) return <PortalHeroSkeleton />;
+
   const isCorporate = (CORPORATE_ROLES as readonly string[]).includes(user.role);
   const unreadMemos = memos.filter((m) => m.status === 'Unread').length;
 
-  const today = todayManilaIso();
-  const todayLog = findDailyShiftLog(logs, user.emp_id, today);
-  const todayShift = shifts.find((s) => s.date === today) ?? null;
+  const todayLog = findActiveOrTodayShiftLog(logs, user.emp_id, today);
+  const activeShiftDate = todayLog?.date ?? today;
+  const todayShift = shifts.find((s) => s.date === activeShiftDate) ?? null;
   const liveCutoff =
     todayShift && !todayLog?.time_in
       ? evaluateTimeInCutoff(todayShift.start_time, nowManilaHHMM())
@@ -266,17 +327,33 @@ export const StaffPortalView: React.FC = () => {
     }
 
     const isScheduleReq = leaveType === 'Schedule Request';
+    const finalEndDate = isScheduleReq ? leaveDate : (leaveEndDate >= leaveDate ? leaveEndDate : leaveDate);
+    const finalDuration = isScheduleReq ? schedulePref : leaveDuration;
+    const isPaidLeave = !isScheduleReq && (leaveType === 'Vacation' || leaveType === 'Flexi-Shift' || leaveType === 'Sick') && !draftPtoImpact.wouldOverdraft;
+
+    if (!isScheduleReq && draftPtoImpact.wouldOverdraft) {
+      const proceedUnpaid = await Swal.fire({
+        icon: 'warning',
+        title: 'Insufficient PTO Balance',
+        text: `This request needs ${draftPtoImpact.deductDays} day(s) but you currently have ${draftPtoImpact.currentBalance} PTO credit(s). Submit as Unpaid Leave instead?`,
+        showCancelButton: true,
+        confirmButtonText: 'Submit as Unpaid',
+        confirmButtonColor: '#1C0F0A'
+      });
+      if (!proceedUnpaid.isConfirmed) return;
+    }
+
     const res = await repos.leaves.insert({
       id: generateUuid(),
       emp_id: user.emp_id,
       type: leaveType,
       start_date: leaveDate,
-      end_date: leaveDate,
-      duration: isScheduleReq ? schedulePref : 'Full',
+      end_date: finalEndDate,
+      duration: finalDuration,
       reason: leaveReason || (isScheduleReq ? `Requested ${schedulePref} shift` : 'Submitted via Portal'),
       status: leaveType === 'Sick' ? 'Pending Med Cert' : 'Pending',
       hr_note: null,
-      is_paid: leaveType === 'Vacation' || leaveType === 'Flexi-Shift',
+      is_paid: isPaidLeave,
       med_cert_url: null,
       created_at: todayManilaIso()
     });
@@ -329,8 +406,34 @@ export const StaffPortalView: React.FC = () => {
     await load();
   };
 
-  const startWebPunch = (action: PunchAction, branchOverride: string | null = null, viaQr = false) => {
+  const startWebPunch = (
+    action: PunchAction,
+    branchOverride: string | null = null,
+    qrPayloadOverride: string | null = null
+  ) => {
     if (punchBusy) return;
+
+    const targetBranch = branchOverride || activeBranchName;
+    const needsStoreVerification = punchRequiresGps(action);
+    let activeQrPayload = qrPayloadOverride ?? (verifiedQr?.branch === targetBranch ? verifiedQr.rawPayload : null);
+
+    // Personal Portal Time In & Time Out ALWAYS require a fresh live 60-second Store Kiosk QR scan
+    if (needsStoreVerification) {
+      const qrCheck = activeQrPayload
+        ? verifyBranchQrPayload(activeQrPayload, { expectedBranch: targetBranch })
+        : null;
+      if (!qrCheck?.valid) {
+        setVerifiedQr(null);
+        setQueuedQrAction(action);
+        setQrScanOpen(true);
+        showToast(
+          'warning',
+          'Scan 60-Second Store Kiosk QR',
+          `${action === 'TIME_IN' ? 'Time In' : 'Time Out'} requires scanning the live counter QR at ${targetBranch} while connected to Store Wi-Fi.`
+        );
+        return;
+      }
+    }
 
     // Early Shift Logout Check (15+ minutes before scheduled shift end)
     if (action === 'TIME_OUT' && todayShift) {
@@ -341,7 +444,7 @@ export const StaffPortalView: React.FC = () => {
           scheduledStart: todayShift.start_time,
           scheduledEnd: todayShift.end_time,
           branchOverride,
-          viaQr
+          qrPayload: activeQrPayload
         });
         return;
       }
@@ -351,16 +454,16 @@ export const StaffPortalView: React.FC = () => {
     if (punchRequiresPhoto(action)) {
       setPendingAction(action);
       setPendingBranchOverride(branchOverride);
-      setPendingQrVerified(viaQr);
+      setPendingQrPayload(activeQrPayload);
       setCamOpen(true);
       return;
     }
-    void executeWebPunch(action, null, { branchOverride, viaQr, earlyOut: null });
+    void executeWebPunch(action, null, { branchOverride, qrPayload: activeQrPayload, earlyOut: null });
   };
 
   const handleConfirmEarlyOut = (reason: string) => {
     if (!earlyOutPrompt) return;
-    const { evalRes, scheduledStart, scheduledEnd, branchOverride, viaQr } = earlyOutPrompt;
+    const { evalRes, scheduledStart, scheduledEnd, branchOverride, qrPayload } = earlyOutPrompt;
     setEarlyOutPrompt(null);
     setPendingEarlyOut({
       reason,
@@ -370,7 +473,7 @@ export const StaffPortalView: React.FC = () => {
     });
     setPendingAction('TIME_OUT');
     setPendingBranchOverride(branchOverride);
-    setPendingQrVerified(viaQr);
+    setPendingQrPayload(qrPayload);
     setCamOpen(true);
   };
 
@@ -378,15 +481,18 @@ export const StaffPortalView: React.FC = () => {
     setQrScanOpen(false);
     const verified = verifyBranchQrPayload(decodedText);
     if (!verified.valid || !verified.branch) {
+      setQueuedQrAction(null);
       showToast('error', 'QR Verification Failed', verified.message);
       return;
     }
 
     const scannedBranch = verified.branch;
+    const desiredAction = queuedQrAction;
+    setQueuedQrAction(null);
     setPunchBranch(scannedBranch);
-    setVerifiedQrBranch(scannedBranch);
+    setVerifiedQr({ branch: scannedBranch, rawPayload: decodedText });
 
-    if (!todayLog?.time_in) {
+    if (desiredAction === 'TIME_IN' || (!desiredAction && !todayLog?.time_in)) {
       if (timeInBlockedNoShow && todayShift && liveCutoff) {
         showToast(
           'error',
@@ -395,29 +501,29 @@ export const StaffPortalView: React.FC = () => {
         );
         return;
       }
-      showToast('success', `${scannedBranch} QR Verified`, 'Take your verification selfie to complete Time In.');
-      startWebPunch('TIME_IN', scannedBranch, true);
-    } else if (!todayLog.time_out) {
-      showToast('success', `${scannedBranch} QR Verified`, 'Proceeding to Time Out verification.');
-      startWebPunch('TIME_OUT', scannedBranch, true);
+      showToast('success', `${scannedBranch} 60s QR Verified`, 'Take your verification selfie to complete Time In on Store Wi-Fi.');
+      startWebPunch('TIME_IN', scannedBranch, decodedText);
+    } else if (desiredAction === 'TIME_OUT' || (!desiredAction && !todayLog?.time_out)) {
+      showToast('success', `${scannedBranch} 60s QR Verified`, 'Proceeding to Store Wi-Fi & Time Out verification.');
+      startWebPunch('TIME_OUT', scannedBranch, decodedText);
     } else {
-      showToast('success', `${scannedBranch} QR Verified`, 'Today’s shift is already completed.');
+      showToast('success', `${scannedBranch} 60s QR Verified`, 'Today’s shift is already completed.');
     }
   };
 
   const handleWebPunch = async (photo: string) => {
     const action = pendingAction;
     const branchOverride = pendingBranchOverride;
-    const viaQr = pendingQrVerified;
+    const qrPayload = pendingQrPayload;
     const earlyOut = pendingEarlyOut;
     setCamOpen(false);
     setPendingAction(null);
     setPendingBranchOverride(null);
-    setPendingQrVerified(false);
+    setPendingQrPayload(null);
     setPendingEarlyOut(null);
     if (!action) return;
     // Fire background punch without blocking UI
-    void executeWebPunch(action, photo, { branchOverride, viaQr, earlyOut });
+    void executeWebPunch(action, photo, { branchOverride, qrPayload, earlyOut });
   };
 
   const executeWebPunch = async (
@@ -425,7 +531,7 @@ export const StaffPortalView: React.FC = () => {
     photo: string | null,
     opts?: {
       branchOverride?: string | null;
-      viaQr?: boolean;
+      qrPayload?: string | null;
       earlyOut?: {
         reason: string;
         remainingMinutes: number;
@@ -437,7 +543,7 @@ export const StaffPortalView: React.FC = () => {
     setPunchBusy(true);
     const targetBranch = opts?.branchOverride || activeBranchName;
     const targetLocation = locations.find((l) => l.name === targetBranch) ?? activeLocation;
-    const needsGps = punchRequiresGps(action);
+    const needsStoreChecks = punchRequiresGps(action);
     const actionNameMap: Record<PunchAction, string> = {
       TIME_IN: 'Time In',
       BREAK_START: 'Start Break',
@@ -448,38 +554,62 @@ export const StaffPortalView: React.FC = () => {
     showToast(
       'processing',
       `Processing ${actionNameMap[action]}...`,
-      needsGps
-        ? `${opts?.viaQr ? 'Branch QR verified · ' : ''}Verifying ${targetBranch} GPS & saving in the background.`
-        : `Saving ${actionNameMap[action].toLowerCase()} in the background (no GPS needed on breaks).`
+      needsStoreChecks
+        ? `Verifying 60s Branch QR, ${targetBranch} Store Wi-Fi & GPS in the background.`
+        : `Saving ${actionNameMap[action].toLowerCase()} in the background (no QR/Wi-Fi/GPS needed on breaks).`
     );
 
     try {
       const manilaDate = todayManilaIso();
       const manilaTime = nowManilaHHMM();
 
-      // Parallelize GPS (only for Time In / Time Out) + shiftLogs + shifts lookups for fast response
-      const [geoRes, latestLogs, latestShifts] = await Promise.all([
-        needsGps ? geolocationService.getCurrentPositionDetailed() : Promise.resolve(null),
+      // Re-verify 60-second rotating Branch QR right before committing Time In / Time Out
+      if (needsStoreChecks) {
+        const qrReCheck = opts?.qrPayload
+          ? verifyBranchQrPayload(opts.qrPayload, { expectedBranch: targetBranch })
+          : { valid: false, message: 'Scan the live 60-second Store Kiosk QR code before punching.' };
+        if (!qrReCheck.valid) {
+          setVerifiedQr(null);
+          showToast('error', 'Live Store QR Required', qrReCheck.message);
+          return;
+        }
+      }
+
+      // Parallelize Store Wi-Fi IP check + GPS + shiftLogs + shifts lookups for fast response
+      const [wifiRes, geoRes, latestLogs, latestShifts] = await Promise.all([
+        needsStoreChecks ? verifyBranchStoreWifi(targetBranch, targetLocation) : Promise.resolve(null),
+        needsStoreChecks ? geolocationService.getCurrentPositionDetailed() : Promise.resolve(null),
         repos.shiftLogs.list(),
         action === 'TIME_IN' ? repos.shifts.list() : Promise.resolve(shifts)
       ]);
 
       let gpsLabel: string | null = null;
-      if (needsGps && geoRes) {
-        const fence = checkStorePunchGeofence({
-          branchName: targetBranch,
-          location: targetLocation,
-          coords: geoRes.coords,
-          geoError: geoRes.error
-        });
-        if (!fence.allowed) {
-          showToast('error', fence.title ?? 'Outside Store Area', fence.errorMessage);
+      if (needsStoreChecks) {
+        if (!wifiRes?.allowed) {
+          showToast(
+            'error',
+            'Store Wi-Fi Required',
+            wifiRes?.message ?? `Connect to ${targetBranch} Store Wi-Fi to punch from your phone.`
+          );
           return;
         }
-        gpsLabel = opts?.viaQr ? `${fence.gpsLabel ?? 'GPS verified'} · QR` : (fence.gpsLabel ?? 'GPS verified');
+        if (geoRes) {
+          const fence = checkStorePunchGeofence({
+            branchName: targetBranch,
+            location: targetLocation,
+            coords: geoRes.coords,
+            geoError: geoRes.error
+          });
+          if (!fence.allowed) {
+            showToast('error', fence.title ?? 'Outside Store Area', fence.errorMessage);
+            return;
+          }
+          gpsLabel = `${fence.gpsLabel ?? 'GPS verified'} · QR · Wi-Fi`;
+        }
       }
 
-      const existingLog = findDailyShiftLog(latestLogs, user.emp_id, manilaDate);
+      const existingLog = findActiveOrTodayShiftLog(latestLogs, user.emp_id, manilaDate);
+      const effectivePunchDate = existingLog?.date ?? manilaDate;
 
       let hrNote = 'Valid';
       if (action === 'TIME_IN' && !existingLog?.time_in) {
@@ -507,7 +637,7 @@ export const StaffPortalView: React.FC = () => {
         employeeName: user.name,
         homeBranch: user.branch,
         workedBranch: targetBranch,
-        manilaDate,
+        manilaDate: effectivePunchDate,
         manilaTime,
         photo,
         gpsLabel,
@@ -534,6 +664,11 @@ export const StaffPortalView: React.FC = () => {
         return;
       }
 
+      // Consume the 60s QR token after a successful Time In / Time Out so each punch uses a fresh scan
+      if (needsStoreChecks) {
+        setVerifiedQr(null);
+      }
+
       // If Early Shift Logout was confirmed (15+ min early), submit a 0/2 Finance/HR Full-Pay approval request
       if (action === 'TIME_OUT' && opts?.earlyOut && existingLog) {
         const approvalRec = buildEarlyOutFullPayApprovalRecord({
@@ -542,7 +677,7 @@ export const StaffPortalView: React.FC = () => {
           employeeDisplayName: user.displayName,
           encryptedEmployeeName: user.name,
           branch: targetBranch,
-          date: manilaDate,
+          date: effectivePunchDate,
           scheduledStart: opts.earlyOut.scheduledStart,
           scheduledEnd: opts.earlyOut.scheduledEnd,
           actualTimeIn: existingLog.time_in ?? null,
@@ -577,7 +712,7 @@ export const StaffPortalView: React.FC = () => {
       showToast(
         action === 'TIME_IN' && hrNote.startsWith('Late') ? 'warning' : 'success',
         labelMap[action],
-        `${targetBranch} · ${formatManilaTime(manilaTime)}${opts?.viaQr ? ' · QR + GPS Verified' : needsGps ? ' · GPS Verified' : ' · Instant Break Logged'}`
+        `${targetBranch} · ${formatManilaTime(manilaTime)}${needsStoreChecks ? ' · 60s QR + Store Wi-Fi + GPS Verified' : ' · Instant Break Logged'}`
       );
       await load();
     } catch (err) {
@@ -638,35 +773,41 @@ export const StaffPortalView: React.FC = () => {
 
       {/* KPI Strip */}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="coffee-card p-5 flex items-center justify-between">
-          <div>
+        <div className="coffee-card p-5 flex items-center justify-between gap-3">
+          <div className="min-w-0">
             <p className="text-xs font-semibold uppercase tracking-wider text-roast/60">PTO Balance</p>
-            <p className="mt-1 font-heading text-3xl font-black tabular-nums">{user.pto_balance}</p>
+            <p className="mt-1 font-heading text-3xl font-black tabular-nums">
+              {tenureProfile ? tenureProfile.currentBalance : user.pto_balance}
+              <span className="ml-1 text-xs font-semibold text-roast/60">days</span>
+            </p>
+            {tenureProfile && (
+              <p className="mt-0.5 text-[11px] font-medium text-roast/70 truncate">
+                {tenureProfile.tenureLabel} · {tenureProfile.isSilEligible ? tenureProfile.tierLabel : `${tenureProfile.monthsUntilSilUnlock}m to SIL`}
+              </p>
+            )}
           </div>
-          <CalendarPlus className="h-7 w-7 text-caramel" />
+          <KpiIconBadge icon={CalendarPlus} tone="emerald" />
         </div>
-        <div className="coffee-card p-5 flex items-center justify-between">
-          <div>
+        <div className="coffee-card p-5 flex items-center justify-between gap-3">
+          <div className="min-w-0">
             <p className="text-xs font-semibold uppercase tracking-wider text-roast/60">Monthly Strikes</p>
             <p className={`mt-1 font-heading text-3xl font-black tabular-nums ${user.strikes >= 2 ? 'text-red-600' : 'text-espresso'}`}>{user.strikes} / 3</p>
           </div>
-          <Clock className="h-7 w-7 text-caramel" />
+          <KpiIconBadge icon={Clock} tone={user.strikes >= 1 ? 'rose' : 'amber'} />
         </div>
-        <div className="coffee-card p-5 flex items-center justify-between">
-          <div>
+        <div className="coffee-card p-5 flex items-center justify-between gap-3">
+          <div className="min-w-0">
             <p className="text-xs font-semibold uppercase tracking-wider text-roast/60">Hustle Badges</p>
             <p className="mt-1 font-heading text-3xl font-black tabular-nums">{user.hustle_badges}</p>
           </div>
-          <div className="flex h-12 w-12 -rotate-6 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-300 to-orange-500 text-white shadow-md">
-            <Flame className="h-6 w-6" />
-          </div>
+          <KpiIconBadge icon={Flame} tone="orange" />
         </div>
-        <div className="coffee-card p-5 flex items-center justify-between">
-          <div>
+        <div className="coffee-card p-5 flex items-center justify-between gap-3">
+          <div className="min-w-0">
             <p className="text-xs font-semibold uppercase tracking-wider text-roast/60">Unread Memos</p>
             <p className="mt-1 font-heading text-3xl font-black tabular-nums">{unreadMemos}</p>
           </div>
-          <Bell className="h-7 w-7 text-caramel" />
+          <KpiIconBadge icon={Bell} tone="caramel" />
         </div>
       </div>
 
@@ -675,15 +816,23 @@ export const StaffPortalView: React.FC = () => {
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div>
             <h2 className="font-heading text-lg font-bold">Personal Web Timeclock</h2>
-            <p className="text-sm text-roast/70">
-              GPS &amp; selfie required for Time In &amp; Time Out (within{' '}
-              <span className="font-semibold text-espresso">{activeLocation?.geofence_radius_m ?? DEFAULT_GEOFENCE_RADIUS_M}m</span> of {activeBranchName}) — breaks save instantly without GPS.
+            <p className="text-sm text-roast/70 flex flex-wrap items-center gap-x-1.5">
+              <span>
+                Live 60-sec Store Kiosk QR,{' '}
+                <span className="inline-flex items-center gap-0.5 font-semibold text-espresso">
+                  <Wifi className="h-3.5 w-3.5 text-caramel" /> Store Wi-Fi
+                </span>
+                , GPS ({activeLocation?.geofence_radius_m ?? DEFAULT_GEOFENCE_RADIUS_M}m) &amp; selfie required for Time In &amp; Time Out — breaks save instantly.
+              </span>
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => setQrScanOpen(true)}
+              onClick={() => {
+                setQueuedQrAction(null);
+                setQrScanOpen(true);
+              }}
               disabled={punchBusy}
               className="btn-primary min-h-[44px] px-3.5 text-xs whitespace-nowrap shrink-0 disabled:opacity-45"
             >
@@ -695,7 +844,10 @@ export const StaffPortalView: React.FC = () => {
                 <select
                   aria-label="Punch branch"
                   value={activeBranchName}
-                  onChange={(e) => setPunchBranch(e.target.value)}
+                  onChange={(e) => {
+                    setPunchBranch(e.target.value);
+                    setVerifiedQr(null);
+                  }}
                   className="input-field w-auto min-h-[44px]"
                 >
                   {locations.map((l) => (
@@ -707,10 +859,10 @@ export const StaffPortalView: React.FC = () => {
           </div>
         </div>
 
-        {verifiedQrBranch && (
+        {verifiedQr && (
           <div className="rounded-xl border border-emerald-200 bg-emerald-50/75 px-3.5 py-2 text-xs font-semibold text-emerald-800 flex items-center justify-between gap-2">
-            <span>Live Branch QR verified for {verifiedQrBranch} (20-min rotating token)</span>
-            <button type="button" onClick={() => setVerifiedQrBranch(null)} className="text-emerald-700 hover:underline text-[11px]">
+            <span>Live 60-sec Branch QR verified for {verifiedQr.branch}</span>
+            <button type="button" onClick={() => setVerifiedQr(null)} className="text-emerald-700 hover:underline text-[11px]">
               Clear
             </button>
           </div>
@@ -718,7 +870,9 @@ export const StaffPortalView: React.FC = () => {
 
         {/* Today's Single-Row Live Status */}
         <div className="rounded-2xl border border-stone-200 bg-latte/40 px-4 py-3 text-xs text-roast/80 flex flex-wrap items-center gap-x-4 gap-y-1 tabular-nums">
-          <span className="font-semibold text-espresso">Today ({today})</span>
+          <span className="font-semibold text-espresso">
+            {todayLog && todayLog.date !== today ? `Overnight Shift (${todayLog.date})` : `Today (${today})`}
+          </span>
           {todayShift && (
             <>
               <span className="text-stone-300" aria-hidden="true">·</span>
@@ -860,6 +1014,111 @@ export const StaffPortalView: React.FC = () => {
         </div>
       </section>
 
+      {/* Personal Benefits: Tenure PTO & YTD 13th Month Pay (DOLE PD 851) */}
+      {(tenureProfile || personalThirteenth) && (
+        <section className="grid gap-4 lg:grid-cols-2">
+          {tenureProfile && (
+            <div className="coffee-card p-5 space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-caramel">
+                    DOLE Tenure &amp; Service Incentive Leave
+                  </p>
+                  <h2 className="mt-0.5 font-heading text-base font-bold text-espresso">
+                    Tenure PTO Credits
+                  </h2>
+                </div>
+                <span
+                  className={`text-xs font-bold whitespace-nowrap shrink-0 ${
+                    tenureProfile.isSilEligible ? 'text-emerald-700' : 'text-amber-800'
+                  }`}
+                >
+                  {tenureProfile.isSilEligible ? 'SIL Eligible' : 'Accruing (< 1 yr)'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5 text-xs">
+                <div className="rounded-xl border border-stone-200 bg-latte/35 p-3">
+                  <p className="text-[10px] font-semibold uppercase text-roast/60">Remaining</p>
+                  <p className="mt-0.5 font-heading text-lg font-black text-espresso tabular-nums">
+                    {tenureProfile.currentBalance}d
+                  </p>
+                </div>
+                <div className="rounded-xl border border-stone-200 bg-latte/35 p-3">
+                  <p className="text-[10px] font-semibold uppercase text-roast/60">Annual Tier</p>
+                  <p className="mt-0.5 font-heading text-lg font-black text-espresso tabular-nums">
+                    {tenureProfile.annualEntitlementDays}d
+                  </p>
+                </div>
+                <div className="rounded-xl border border-stone-200 bg-latte/35 p-3">
+                  <p className="text-[10px] font-semibold uppercase text-roast/60">Used YTD</p>
+                  <p className="mt-0.5 font-heading text-lg font-black text-espresso tabular-nums">
+                    {tenureProfile.usedPaidLeaveDaysYtd}d
+                  </p>
+                </div>
+              </div>
+
+              <p className="text-xs text-roast/75 tabular-nums">
+                Service: <strong className="text-espresso">{tenureProfile.tenureLabel}</strong>
+                {tenureProfile.hireDate ? ` (Hired ${tenureProfile.hireDate})` : ''}
+                {tenureProfile.isSilEligible && tenureProfile.nextAnniversaryDate
+                  ? ` · Next anniversary: ${tenureProfile.nextAnniversaryDate}`
+                  : tenureProfile.silUnlockDate
+                  ? ` · Unlocks 5 DOLE SIL days on ${tenureProfile.silUnlockDate}`
+                  : ''}
+              </p>
+            </div>
+          )}
+
+          {personalThirteenth && (
+            <div className="coffee-card p-5 space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-caramel flex items-center gap-1">
+                    <Gift className="h-3.5 w-3.5" /> Philippine DOLE PD 851
+                  </p>
+                  <h2 className="mt-0.5 font-heading text-base font-bold text-espresso">
+                    {currentYear} YTD 13th Month Pay
+                  </h2>
+                </div>
+                <span
+                  className={`text-xs font-bold whitespace-nowrap shrink-0 ${
+                    personalThirteenth.isEligible ? 'text-emerald-700' : 'text-amber-800'
+                  }`}
+                >
+                  {personalThirteenth.isEligible ? 'Eligible' : 'Accruing'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5 text-xs">
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/55 p-3">
+                  <p className="text-[10px] font-semibold uppercase text-emerald-800">Accrued (÷ 12)</p>
+                  <p className="mt-0.5 font-heading text-lg font-black text-emerald-800 tabular-nums">
+                    ₱{personalThirteenth.accruedThirteenthMonth.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-stone-200 bg-latte/35 p-3">
+                  <p className="text-[10px] font-semibold uppercase text-roast/60">Basic YTD</p>
+                  <p className="mt-0.5 font-heading text-base font-bold text-espresso tabular-nums">
+                    ₱{personalThirteenth.totalBasicPayYtd.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-stone-200 bg-latte/35 p-3">
+                  <p className="text-[10px] font-semibold uppercase text-roast/60">Excluded</p>
+                  <p className="mt-0.5 font-heading text-base font-bold text-roast tabular-nums">
+                    ₱{personalThirteenth.excludedEarningsYtd.toLocaleString('en-PH', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </p>
+                </div>
+              </div>
+
+              <p className="text-xs text-roast/75">
+                {personalThirteenth.eligibilityReason}. Based strictly on finalized basic pay earned in {currentYear} (OT, ND, holiday premiums &amp; per diem excluded).
+              </p>
+            </div>
+          )}
+        </section>
+      )}
+
       <div className="grid gap-6 lg:grid-cols-2">
         {/* Payslips */}
         <section className="coffee-card p-6">
@@ -927,13 +1186,24 @@ export const StaffPortalView: React.FC = () => {
               >
                 <option value="Schedule Request">Schedule Request (Shift / Day Off)</option>
                 <option value="Sick">Sick Leave (Med Cert)</option>
-                <option value="Vacation">Vacation Leave</option>
+                <option value="Vacation">Vacation Leave (Paid PTO)</option>
                 <option value="Unplanned">Unplanned Leave (+1 Strike)</option>
                 {isCorporate && <option value="Flexi-Shift">Flexi-Shift (7d advance)</option>}
               </select>
-              <input aria-label="Request date" type="date" value={leaveDate} onChange={(e) => setLeaveDate(e.target.value)} className="input-field" required />
+              <input
+                aria-label="Start date"
+                type="date"
+                value={leaveDate}
+                onChange={(e) => {
+                  setLeaveDate(e.target.value);
+                  if (leaveEndDate < e.target.value) setLeaveEndDate(e.target.value);
+                }}
+                className="input-field tabular-nums"
+                required
+              />
             </div>
-            {leaveType === 'Schedule Request' && (
+
+            {leaveType === 'Schedule Request' ? (
               <select
                 aria-label="Preferred schedule"
                 value={schedulePref}
@@ -946,7 +1216,56 @@ export const StaffPortalView: React.FC = () => {
                 <option value="Overnight">Preferred: Graveyard / Overnight Shift (24h)</option>
                 <option value="Rest Day">Preferred: Requested Day Off</option>
               </select>
+            ) : (
+              <div className="grid sm:grid-cols-2 gap-3">
+                <label className="text-xs font-semibold text-roast/70">
+                  End Date
+                  <input
+                    aria-label="End date"
+                    type="date"
+                    min={leaveDate}
+                    value={leaveEndDate}
+                    onChange={(e) => setLeaveEndDate(e.target.value)}
+                    className="input-field mt-1 tabular-nums"
+                    required
+                  />
+                </label>
+                <label className="text-xs font-semibold text-roast/70">
+                  Duration
+                  <select
+                    aria-label="Leave duration"
+                    value={leaveDuration}
+                    onChange={(e) => setLeaveDuration(e.target.value as 'Full' | 'Half')}
+                    className="input-field mt-1"
+                  >
+                    <option value="Full">Full Day (1.0 credit/day)</option>
+                    <option value="Half">Half Day (0.5 credit/day)</option>
+                  </select>
+                </label>
+              </div>
             )}
+
+            {/* Live PTO Deduction & Overdraft Preview */}
+            {!isScheduleReqDraft && draftPtoImpact.deductDays > 0 && (
+              <div
+                className={`rounded-xl border px-3.5 py-2.5 text-xs tabular-nums ${
+                  draftPtoImpact.wouldOverdraft
+                    ? 'border-red-200 bg-red-50/80 text-red-800'
+                    : 'border-stone-200 bg-latte/40 text-roast'
+                }`}
+              >
+                {draftPtoImpact.wouldOverdraft ? (
+                  <span>
+                    <strong>Overdraft warning:</strong> Needs {draftPtoImpact.deductDays}d, available {draftPtoImpact.currentBalance}d (short by {draftPtoImpact.shortfallDays}d — will prompt to submit unpaid).
+                  </span>
+                ) : (
+                  <span>
+                    <strong>PTO deduction on approval:</strong> -{draftPtoImpact.deductDays}d (Balance {draftPtoImpact.currentBalance}d → <strong>{draftPtoImpact.projectedBalance}d</strong>)
+                  </span>
+                )}
+              </div>
+            )}
+
             <input value={leaveReason} onChange={(e) => setLeaveReason(e.target.value)} placeholder="Brief reason..." className="input-field" required />
             <button type="submit" className="btn-primary w-full">Submit Request</button>
           </form>
@@ -1042,10 +1361,13 @@ export const StaffPortalView: React.FC = () => {
       <QrScannerModal
         open={qrScanOpen}
         title="Scan Store Kiosk Branch QR"
-        subtitle="Point your camera at the live 20-minute rotating QR displayed on the branch Kiosk."
+        subtitle="Point your camera at the live 60-second rotating QR displayed on the branch Kiosk."
         preferredFacingMode="environment"
         onScan={handleBranchQrScan}
-        onClose={() => setQrScanOpen(false)}
+        onClose={() => {
+          setQrScanOpen(false);
+          setQueuedQrAction(null);
+        }}
       />
       <EarlyLogoutModal
         open={Boolean(earlyOutPrompt)}
@@ -1063,7 +1385,7 @@ export const StaffPortalView: React.FC = () => {
           setCamOpen(false);
           setPendingAction(null);
           setPendingBranchOverride(null);
-          setPendingQrVerified(false);
+          setPendingQrPayload(null);
           setPendingEarlyOut(null);
         }}
       />

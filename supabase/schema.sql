@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS locations (
     latitude DOUBLE PRECISION,
     longitude DOUBLE PRECISION,
     geofence_radius_m INT DEFAULT 20,
+    allowed_wifi_ips TEXT[] DEFAULT '{}',
     status TEXT DEFAULT 'Active'
 );
 

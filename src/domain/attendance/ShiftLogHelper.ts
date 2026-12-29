@@ -121,6 +121,26 @@ export function findDailyShiftLog(
   return open ?? matches[0];
 }
 
+/**
+ * Finds today's daily log, OR if none exists yet, an open (not timed-out) overnight log from yesterday.
+ * Keeps 24-hour branch graveyard shifts seamless across midnight (12:01 AM Break / Time Out).
+ */
+export function findActiveOrTodayShiftLog(
+  logs: ShiftLog[],
+  empId: string,
+  manilaDate: string
+): ShiftLog | null {
+  const today = findDailyShiftLog(logs, empId, manilaDate);
+  if (today) return today;
+
+  const [y, m, d] = manilaDate.split('-').map(Number);
+  const yesterday = new Date(Date.UTC(y, (m ?? 1) - 1, (d ?? 1) - 1)).toISOString().slice(0, 10);
+  const openYesterday = logs.find(
+    (l) => l.emp_id === empId && l.date === yesterday && Boolean(l.time_in) && !l.time_out && !l.is_invalidated
+  );
+  return openYesterday ?? null;
+}
+
 export type DailyPunchPlan =
   | { ok: false; title: string; message: string }
   | { ok: true; mode: 'insert'; record: ShiftLog }

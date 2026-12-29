@@ -34,6 +34,17 @@ export type KioskOperationalStatusKey =
   | 'NO_SHOW'
   | 'REST_DAY';
 
+export type KioskPriorityStatusKey =
+  | 'ON_DUTY'
+  | 'ON_BREAK'
+  | 'NO_LOGIN_YET'
+  | 'LATE'
+  | 'NO_SHOW'
+  | 'TIMED_OUT'
+  | 'REST_DAY';
+
+export const KIOSK_PRE_SHIFT_WINDOW_MINUTES = 60;
+
 export const KIOSK_OPERATIONAL_STATUSES: ReadonlySet<DailyFloorStatusKey> = new Set<DailyFloorStatusKey>([
   'ON_BREAK',
   'BREAK_IN',
@@ -42,6 +53,17 @@ export const KIOSK_OPERATIONAL_STATUSES: ReadonlySet<DailyFloorStatusKey> = new 
   'NO_SHOW',
   'REST_DAY'
 ]);
+
+export interface KioskPriorityRow extends DailyFloorEmployeeRow {
+  kiosk_status: KioskPriorityStatusKey;
+  kiosk_label: string;
+  is_overnight_carryover: boolean;
+}
+
+export function prevIsoDate(iso: string): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(Date.UTC(y, (m ?? 1) - 1, (d ?? 1) - 1)).toISOString().slice(0, 10);
+}
 
 export type LeaveBadgeCode = 'VL' | 'SL' | 'UNPLANNED' | 'EMERGENCY' | 'FLEXI' | 'SCHED';
 
@@ -466,6 +488,198 @@ export function buildDailyBranchFloorStatus(params: {
  */
 export function filterKioskOperationalRows(rows: DailyFloorEmployeeRow[]): DailyFloorEmployeeRow[] {
   return rows.filter((r) => KIOSK_OPERATIONAL_STATUSES.has(r.status));
+}
+
+const KIOSK_PRIORITY_ORDER: Record<KioskPriorityStatusKey, number> = {
+  ON_DUTY: 0,
+  ON_BREAK: 1,
+  NO_LOGIN_YET: 2,
+  LATE: 3,
+  NO_SHOW: 4,
+  TIMED_OUT: 5,
+  REST_DAY: 6
+};
+
+/**
+ * Builds the 24/7 prioritized Store Kiosk floor board:
+ * 1. On Duty (currently logged in & working — including Break In, clocked-in Late, and open overnight shifts from yesterday)
+ * 2. On Break
+ * 3. No Login Yet (scheduled shifts starting within the next 60 minutes through the 15-min grace period)
+ * 4. Late (not yet logged in, 16-30m past start)
+ * 5. No-Show (>30m past start, blocked)
+ * 6. Timed Out
+ * 7. Rest Day
+ * Strictly hides private VL/SL leave statuses and shifts more than 1 hour in the future.
+ */
+export function buildKioskPriorityBoard(params: {
+  date: string;
+  nowHHMM: string;
+  todayIso: string;
+  staff: Staff[];
+  shifts: Shift[];
+  shiftLogs: ShiftLog[];
+  leaves: LeaveRequest[];
+  branchFilter: string;
+}): KioskPriorityRow[] {
+  const { date, nowHHMM, todayIso, staff, shifts, shiftLogs, leaves, branchFilter } = params;
+  const { rows } = buildDailyBranchFloorStatus({
+    date,
+    nowHHMM,
+    todayIso,
+    staff,
+    shifts,
+    shiftLogs,
+    leaves,
+    branchFilter
+  });
+
+  // Active overnight logs from yesterday (24-hour branch rollover past midnight)
+  const yesterday = prevIsoDate(date);
+  const openYesterdayByEmp = new Map<string, ShiftLog>();
+  const yesterdayShiftByEmp = new Map<string, Shift>();
+  if (date === todayIso) {
+    for (const sh of shifts) {
+      if (sh.date === yesterday && !sh.is_standby) {
+        yesterdayShiftByEmp.set(sh.emp_id, sh);
+      }
+    }
+    for (const lg of shiftLogs) {
+      if (lg.date !== yesterday || !lg.time_in || lg.time_out || lg.is_invalidated) continue;
+      const matchesBranch =
+        branchFilter === 'ALL' ||
+        lg.punched_in_branch === branchFilter ||
+        lg.branch === branchFilter;
+      if (matchesBranch) {
+        openYesterdayByEmp.set(lg.emp_id, lg);
+      }
+    }
+  }
+
+  const out: KioskPriorityRow[] = [];
+
+  for (const row of rows) {
+    // Always omit personal VL / SL leave from shared Store Kiosk displays
+    if (row.status === 'ON_LEAVE') continue;
+
+    // If employee has an open overnight shift from yesterday and hasn't punched today yet, keep them On Duty / On Break!
+    const openOvernight = !row.time_in ? openYesterdayByEmp.get(row.emp_id) : undefined;
+    if (openOvernight) {
+      const yShift = yesterdayShiftByEmp.get(row.emp_id);
+      const isOnBreak = Boolean(openOvernight.break_start && !openOvernight.break_end);
+      const isBreakIn = Boolean(openOvernight.break_start && openOvernight.break_end);
+      out.push({
+        ...row,
+        scheduled_start: yShift?.start_time ?? row.scheduled_start,
+        scheduled_end: yShift?.end_time ?? row.scheduled_end,
+        time_in: openOvernight.time_in,
+        break_start: openOvernight.break_start,
+        break_end: openOvernight.break_end,
+        time_out: null,
+        shift_log: openOvernight,
+        kiosk_status: isOnBreak ? 'ON_BREAK' : 'ON_DUTY',
+        kiosk_label: isOnBreak
+          ? 'On Break (Overnight)'
+          : isBreakIn
+          ? 'On Duty · Break In'
+          : 'On Duty (Overnight)',
+        is_overnight_carryover: true
+      });
+      continue;
+    }
+
+    // Active clocked-in staff (ON_TIME, BREAK_IN, or clocked-in LATE) -> prioritized as ON_DUTY
+    if (row.time_in && !row.time_out && !row.shift_log?.is_invalidated) {
+      if (row.status === 'ON_BREAK') {
+        out.push({
+          ...row,
+          kiosk_status: 'ON_BREAK',
+          kiosk_label: row.was_late ? `On Break (Late +${row.late_minutes}m)` : 'On Break',
+          is_overnight_carryover: false
+        });
+      } else {
+        let label = 'On Duty';
+        if (row.status === 'BREAK_IN') {
+          label = row.was_late ? `On Duty · Break In (+${row.late_minutes}m)` : 'On Duty · Break In';
+        } else if (row.was_late) {
+          label = `On Duty (Late +${row.late_minutes}m)`;
+        }
+        out.push({
+          ...row,
+          kiosk_status: 'ON_DUTY',
+          kiosk_label: label,
+          is_overnight_carryover: false
+        });
+      }
+      continue;
+    }
+
+    // Scheduled today, not yet clocked in -> ONLY show starting 1 hour (60m) before shift start
+    if (row.status === 'UPCOMING') {
+      if (!row.scheduled_start) continue;
+      const diffFromStart = computeMinutesPastShiftStart(row.scheduled_start, nowHHMM);
+      // diffFromStart is negative before shift start: e.g. 18:00 for 19:00 shift -> -60
+      if (diffFromStart < -KIOSK_PRE_SHIFT_WINDOW_MINUTES) {
+        continue; // Too early (>1 hour before shift) -> hide to keep Kiosk board focused
+      }
+      out.push({
+        ...row,
+        kiosk_status: 'NO_LOGIN_YET',
+        kiosk_label: 'No Login Yet',
+        is_overnight_carryover: false
+      });
+      continue;
+    }
+
+    if (row.status === 'LATE') {
+      out.push({
+        ...row,
+        kiosk_status: 'LATE',
+        kiosk_label: row.status_label,
+        is_overnight_carryover: false
+      });
+      continue;
+    }
+
+    if (row.status === 'NO_SHOW') {
+      out.push({
+        ...row,
+        kiosk_status: 'NO_SHOW',
+        kiosk_label: row.status_label,
+        is_overnight_carryover: false
+      });
+      continue;
+    }
+
+    if (row.status === 'TIMED_OUT') {
+      out.push({
+        ...row,
+        kiosk_status: 'TIMED_OUT',
+        kiosk_label: row.status_label,
+        is_overnight_carryover: false
+      });
+      continue;
+    }
+
+    if (row.status === 'REST_DAY') {
+      out.push({
+        ...row,
+        kiosk_status: 'REST_DAY',
+        kiosk_label: row.status_label,
+        is_overnight_carryover: false
+      });
+    }
+  }
+
+  out.sort((a, b) => {
+    const orderDiff = KIOSK_PRIORITY_ORDER[a.kiosk_status] - KIOSK_PRIORITY_ORDER[b.kiosk_status];
+    if (orderDiff !== 0) return orderDiff;
+    if (a.scheduled_start && b.scheduled_start && a.scheduled_start !== b.scheduled_start) {
+      return a.scheduled_start.localeCompare(b.scheduled_start);
+    }
+    return a.emp_id.localeCompare(b.emp_id);
+  });
+
+  return out;
 }
 
 /**

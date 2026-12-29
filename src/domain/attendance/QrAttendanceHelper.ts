@@ -10,10 +10,11 @@
  *    Format: CALLE-EMP-QR|v1|<empId>|<signature>
  */
 
-export const BRANCH_QR_ROTATION_MINUTES = 20;
-export const BRANCH_QR_WINDOW_MS = BRANCH_QR_ROTATION_MINUTES * 60 * 1000;
-/** 2-minute overlap grace at the beginning of a new 20-minute window so edge-of-window scans succeed. */
-export const BRANCH_QR_GRACE_MS = 2 * 60 * 1000;
+export const BRANCH_QR_ROTATION_SECONDS = 60;
+export const BRANCH_QR_ROTATION_MINUTES = 1;
+export const BRANCH_QR_WINDOW_MS = BRANCH_QR_ROTATION_SECONDS * 1000;
+/** 15-second overlap grace at the start of a new 60-second window so edge-of-minute scans succeed reliably while texted screenshots expire quickly. */
+export const BRANCH_QR_GRACE_MS = 15 * 1000;
 
 const QR_SIGNING_SALT = 'CALLE-CAFE-DONGABRIEL-QR-SIGNING-V1-2026';
 
@@ -135,7 +136,7 @@ export function verifyBranchQrPayload(
       code: 'EXPIRED',
       branch,
       windowIndex,
-      message: `This ${branch} QR code has expired (rotates every ${BRANCH_QR_ROTATION_MINUTES} minutes). Please scan the live QR on the Store Kiosk.`
+      message: `This ${branch} QR code has expired (rotates every ${BRANCH_QR_ROTATION_SECONDS} seconds). Please scan the live QR on the Store Kiosk.`
     };
   }
 

@@ -8,6 +8,7 @@ export const STORE_ROLES = [
   'Counter',
   'Barista',
   'Kitchen',
+  'Pastry',
   'Dining',
   'Housekeeper',
   'Parking Attendant',

@@ -1,6 +1,6 @@
 {
-  "summary":  "Implementation plan to convert the Store Kiosk to a pure QR-only attendance terminal with Manager Override lookup (removing the numeric PIN keypad) and eliminate first-punch indoor GPS timeouts via background location pre-warming and smarter cold-start fallback handling.",
-  "updatedAt":  "2026-12-28T11:07:13.836614938Z",
+  "summary":  "Revised implementation plan adding Over-Capacity & 2x Order Surge Analytics (pre-submit warning, pastry/dairy spoilage risk check, surge reason tagging, median outlier-resistant baseline, and branch par/capacity limits) to the Supply Monitor alongside unified KPI icon badges, the two-page Recipe Book, and Shopee-style Calle Pastry delivery tracking.",
+  "updatedAt":  "2026-12-29T04:56:06.062535614Z",
   "requestFeedback":  true,
   "userFacing":  true
 }

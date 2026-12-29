@@ -1,10 +1,12 @@
-import React, { useEffect, useState } from 'react';
-import { Download, Flame, IdCard, Pencil, Shield, UserPlus, Users, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, CheckCircle2, Download, Flame, IdCard, Lock, Pencil, Shield, UserPlus, Users, X } from 'lucide-react';
 import Swal from 'sweetalert2';
 import { WEEKDAYS } from '../../config/constants';
 import { auditMirrorWriter, repos } from '../../di/container';
 import { PlainName } from '../../core/crypto/PlainName';
 import { downloadCsv } from '../../core/adapters/BrowserAdapters';
+import { todayManilaIso } from '../../core/utils/deviceInfo';
+import { computeTenurePtoProfile } from '../../domain/hr/TenurePtoEngine';
 import {
   countStatutoryIds,
   formatPagIbigInput,
@@ -19,6 +21,8 @@ import { CompanyIdCardModal } from '../../components/CompanyIdCardModal';
 import { HolidayCalendarPanel } from '../../components/HolidayCalendarPanel';
 import { LeaveCalendarPanel } from '../../components/LeaveCalendarPanel';
 import { OnboardStaffModal } from '../../components/OnboardStaffModal';
+import { WorkspaceSkeleton } from '../../components/Skeleton';
+import { KpiIconBadge } from '../../components/KpiIconBadge';
 
 export const HrHubView: React.FC<{ onOpenMonitor?: () => void }> = ({ onOpenMonitor }) => {
   const [staff, setStaff] = useState<Staff[]>([]);
@@ -37,26 +41,31 @@ export const HrHubView: React.FC<{ onOpenMonitor?: () => void }> = ({ onOpenMoni
   const [editPagIbig, setEditPagIbig] = useState('');
   const [savingGovIds, setSavingGovIds] = useState(false);
   const [loadErrors, setLoadErrors] = useState<string[]>([]);
+  const [initialLoading, setInitialLoading] = useState(true);
 
   const load = async () => {
-    const [sRes, lRes, lvRes, grRes, holRes] = await Promise.allSettled([
-      repos.staff.list(),
-      repos.locations.list(),
-      repos.leaves.list(),
-      repos.grievances.list(),
-      repos.holidays.list()
-    ]);
-    const errors: string[] = [];
-    if (sRes.status === 'fulfilled') setStaff(sRes.value);
-    else errors.push(extractLoadErrorMessage('staff', sRes.reason));
-    if (lRes.status === 'fulfilled') setLocations(lRes.value);
-    else errors.push(extractLoadErrorMessage('locations', lRes.reason));
-    if (lvRes.status === 'fulfilled') setLeaves(lvRes.value);
-    else errors.push(extractLoadErrorMessage('leaves', lvRes.reason));
-    if (grRes.status === 'fulfilled') setGrievances(grRes.value);
-    else errors.push(extractLoadErrorMessage('grievances', grRes.reason));
-    if (holRes.status === 'fulfilled') setHolidays(holRes.value);
-    setLoadErrors(errors);
+    try {
+      const [sRes, lRes, lvRes, grRes, holRes] = await Promise.allSettled([
+        repos.staff.list(),
+        repos.locations.list(),
+        repos.leaves.list(),
+        repos.grievances.list(),
+        repos.holidays.list()
+      ]);
+      const errors: string[] = [];
+      if (sRes.status === 'fulfilled') setStaff(sRes.value);
+      else errors.push(extractLoadErrorMessage('staff', sRes.reason));
+      if (lRes.status === 'fulfilled') setLocations(lRes.value);
+      else errors.push(extractLoadErrorMessage('locations', lRes.reason));
+      if (lvRes.status === 'fulfilled') setLeaves(lvRes.value);
+      else errors.push(extractLoadErrorMessage('leaves', lvRes.reason));
+      if (grRes.status === 'fulfilled') setGrievances(grRes.value);
+      else errors.push(extractLoadErrorMessage('grievances', grRes.reason));
+      if (holRes.status === 'fulfilled') setHolidays(holRes.value);
+      setLoadErrors(errors);
+    } finally {
+      setInitialLoading(false);
+    }
   };
 
   useEffect(() => { load(); }, []);
@@ -120,19 +129,65 @@ export const HrHubView: React.FC<{ onOpenMonitor?: () => void }> = ({ onOpenMoni
     }
   };
 
+  const todayIso = todayManilaIso();
+  const tenureByEmpId = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof computeTenurePtoProfile>>();
+    for (const s of staff) {
+      map.set(s.emp_id, computeTenurePtoProfile(s, leaves, todayIso));
+    }
+    return map;
+  }, [staff, leaves, todayIso]);
+
+  if (initialLoading) {
+    return (
+      <WorkspaceSkeleton
+        label="Loading HR workforce directory and leave ledger..."
+        kpiCount={4}
+        tableRows={6}
+        tableCols={6}
+      />
+    );
+  }
+
   const visible = staff.filter((s) => filter === 'All' || s.account_status === filter);
   const suspendedCount = staff.filter((s) => s.account_status === 'Suspended').length;
   const lockedCount = staff.filter((s) => s.is_locked).length;
+  const silEligibleCount = staff.filter((s) => tenureByEmpId.get(s.emp_id)?.isSilEligible).length;
 
   return (
     <div className="space-y-6">
       <TableAccessBanner errors={loadErrors} onRetry={load} />
       <ActivitySummaryStrip onOpenMonitor={onOpenMonitor} title="Today’s Workforce Activity (All Branches)" />
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <div className="coffee-card p-5"><p className="text-xs font-semibold uppercase tracking-wider text-roast/60">Total Workforce</p><p className="mt-1 font-heading text-3xl font-black tabular-nums">{staff.length}</p></div>
-        <div className="coffee-card p-5"><p className="text-xs font-semibold uppercase tracking-wider text-roast/60">Active Staff</p><p className="mt-1 font-heading text-3xl font-black text-emerald-700 tabular-nums">{staff.length - suspendedCount}</p></div>
-        <div className="coffee-card p-5"><p className="text-xs font-semibold uppercase tracking-wider text-roast/60">Suspended (3+ Strikes)</p><p className="mt-1 font-heading text-3xl font-black text-red-600 tabular-nums">{suspendedCount}</p></div>
-        <div className="coffee-card p-5"><p className="text-xs font-semibold uppercase tracking-wider text-roast/60">Locked / Leaves</p><p className="mt-1 font-heading text-3xl font-black tabular-nums">{lockedCount} / {leaves.length}</p></div>
+        <div className="coffee-card p-5 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-xs font-semibold uppercase tracking-wider text-roast/60">Total Workforce</p>
+            <p className="mt-1 font-heading text-3xl font-black tabular-nums">{staff.length}</p>
+            <p className="mt-0.5 text-[11px] text-roast/65 tabular-nums">{silEligibleCount} DOLE SIL Eligible (1+ yr)</p>
+          </div>
+          <KpiIconBadge icon={Users} tone="caramel" />
+        </div>
+        <div className="coffee-card p-5 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-xs font-semibold uppercase tracking-wider text-roast/60">Active Staff</p>
+            <p className="mt-1 font-heading text-3xl font-black text-emerald-700 tabular-nums">{staff.length - suspendedCount}</p>
+          </div>
+          <KpiIconBadge icon={CheckCircle2} tone="emerald" />
+        </div>
+        <div className="coffee-card p-5 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-xs font-semibold uppercase tracking-wider text-roast/60">Suspended (3+ Strikes)</p>
+            <p className="mt-1 font-heading text-3xl font-black text-red-600 tabular-nums">{suspendedCount}</p>
+          </div>
+          <KpiIconBadge icon={AlertTriangle} tone={suspendedCount > 0 ? 'rose' : 'amber'} />
+        </div>
+        <div className="coffee-card p-5 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="text-xs font-semibold uppercase tracking-wider text-roast/60">Locked / Leaves</p>
+            <p className="mt-1 font-heading text-3xl font-black tabular-nums">{lockedCount} / {leaves.length}</p>
+          </div>
+          <KpiIconBadge icon={Lock} tone="amber" />
+        </div>
       </div>
 
       <section className="coffee-card p-6">
@@ -158,6 +213,7 @@ export const HrHubView: React.FC<{ onOpenMonitor?: () => void }> = ({ onOpenMoni
                 <th className="py-2 pr-4">Employment</th>
                 <th className="py-2 pr-4">Rest Day</th>
                 <th className="py-2 pr-4">Rate</th>
+                <th className="py-2 pr-4">Tenure / PTO</th>
                 <th className="py-2 pr-4">Gov IDs / Photo</th>
                 <th className="py-2 pr-4">Status</th>
                 <th className="py-2 text-right">Actions</th>
@@ -166,6 +222,7 @@ export const HrHubView: React.FC<{ onOpenMonitor?: () => void }> = ({ onOpenMoni
             <tbody>
               {visible.map((s) => {
                 const govCount = countStatutoryIds(s);
+                const tenure = tenureByEmpId.get(s.emp_id);
                 return (
                   <tr key={s.emp_id} className="border-b border-stone-100 last:border-none hover:bg-canvasLight/80">
                     <td className="py-3 pr-4 font-mono text-xs font-semibold whitespace-nowrap">{s.emp_id}</td>
@@ -206,6 +263,14 @@ export const HrHubView: React.FC<{ onOpenMonitor?: () => void }> = ({ onOpenMoni
                       </select>
                     </td>
                     <td className="py-3 pr-4 tabular-nums whitespace-nowrap">₱{s.rate.toFixed(2)}</td>
+                    <td className="py-3 pr-4 text-xs whitespace-nowrap tabular-nums">
+                      <p className="font-semibold text-espresso">
+                        {tenure ? `${tenure.currentBalance}d PTO` : `${s.pto_balance}d PTO`}
+                      </p>
+                      <p className={`text-[11px] ${tenure?.isSilEligible ? 'text-emerald-700' : 'text-roast/60'}`}>
+                        {tenure ? `${tenure.tenureLabel} · ${tenure.isSilEligible ? 'SIL ✓' : 'Accruing'}` : '—'}
+                      </p>
+                    </td>
                     <td className="py-3 pr-4 text-xs text-roast/75 whitespace-nowrap tabular-nums">
                       <span className={govCount === 3 ? 'font-semibold text-emerald-700' : 'text-roast/70'}>
                         {govCount}/3 IDs

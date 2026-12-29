@@ -16,6 +16,11 @@ import {
   expandLeaveDatesInMonth,
   formatLeaveCode
 } from '../domain/attendance/DailyFloorStatusHelper';
+import {
+  applyPtoDeduction,
+  calculateLeavePtoDeduction,
+  previewLeavePtoImpact
+} from '../domain/hr/TenurePtoEngine';
 import type { LeaveRequest, Location, Staff } from '../types/database.types';
 
 const MONTHS = [
@@ -231,11 +236,21 @@ export const LeaveCalendarPanel: React.FC<LeaveCalendarPanelProps> = ({
     if (!canActOnLeaves) return;
     setBusyId(lv.id);
     try {
+      const emp = staffById.get(lv.emp_id);
+      const deductDays =
+        lv.status !== 'Approved' && decision === 'Approved'
+          ? calculateLeavePtoDeduction(lv)
+          : 0;
+      const nextBalance =
+        emp && deductDays > 0 ? applyPtoDeduction(emp.pto_balance, deductDays) : null;
+
       const res = await repos.leaves.update('id', lv.id, {
         status: decision,
         hr_note:
           decision === 'Approved'
-            ? `Approved by ${user?.displayName ?? 'HR'} via Leave Calendar`
+            ? deductDays > 0
+              ? `Approved by ${user?.displayName ?? 'HR'} via Leave Calendar (-${deductDays}d PTO)`
+              : `Approved by ${user?.displayName ?? 'HR'} via Leave Calendar`
             : `Rejected by ${user?.displayName ?? 'HR'} via Leave Calendar`
       });
       if (!res.success) {
@@ -246,6 +261,10 @@ export const LeaveCalendarPanel: React.FC<LeaveCalendarPanelProps> = ({
           confirmButtonColor: '#1C0F0A'
         });
         return;
+      }
+
+      if (emp && deductDays > 0 && nextBalance !== null) {
+        await repos.staff.update('emp_id', emp.emp_id, { pto_balance: nextBalance });
       }
       await onRefresh();
     } finally {
@@ -556,6 +575,21 @@ export const LeaveCalendarPanel: React.FC<LeaveCalendarPanelProps> = ({
                         {multiDay ? `${lv.start_date} → ${lv.end_date}` : lv.start_date}
                         {lv.is_paid ? ' · Paid' : ''}
                       </p>
+                      {emp && pending && (() => {
+                        const impact = previewLeavePtoImpact(emp.pto_balance, lv);
+                        if (impact.deductDays <= 0) return null;
+                        return (
+                          <p
+                            className={`text-[11px] font-semibold tabular-nums ${
+                              impact.wouldOverdraft ? 'text-red-700' : 'text-caramel'
+                            }`}
+                          >
+                            {impact.wouldOverdraft
+                              ? `PTO Overdraft: needs ${impact.deductDays}d (avail ${impact.currentBalance}d)`
+                              : `PTO Deduction: -${impact.deductDays}d (${impact.currentBalance}d → ${impact.projectedBalance}d)`}
+                          </p>
+                        );
+                      })()}
                       {lv.reason && <p className="text-xs text-roast/75">{lv.reason}</p>}
                       {lv.hr_note && <p className="text-[11px] text-roast/55 italic">HR Note: {lv.hr_note}</p>}
                     </div>

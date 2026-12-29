@@ -1,29 +1,31 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Camera, Copy, Download, MapPin, QrCode, RefreshCw, ShieldCheck, UserCheck, X } from 'lucide-react';
+import { Camera, Copy, Download, Lock, MapPin, QrCode, RefreshCw, ShieldCheck, UserCheck, Wifi, X } from 'lucide-react';
 import Swal from 'sweetalert2';
 import { useAuth } from '../../context/AuthContext';
 import { cipherService, geolocationService, repos } from '../../di/container';
 import { nowManilaHHMM, todayManilaIso } from '../../core/utils/deviceInfo';
+import { syncBranchStoreWifiIp } from '../../core/adapters/NetworkVerificationService';
 import {
   buildDailyPunchPlan,
   buildEarlyOutFullPayApprovalRecord,
   checkStorePunchGeofence,
-  findDailyShiftLog,
+  findActiveOrTodayShiftLog,
   formatKioskHrNote,
   punchRequiresGps,
   punchRequiresPhoto,
   type PunchAction
 } from '../../domain/attendance/ShiftLogHelper';
 import {
-  buildDailyBranchFloorStatus,
+  buildKioskPriorityBoard,
   evaluateEarlyTimeOut,
   evaluateTimeInCutoff,
-  filterKioskOperationalRows,
+  prevIsoDate,
   type EarlyTimeOutEvaluation,
-  type KioskOperationalStatusKey
+  type KioskPriorityStatusKey
 } from '../../domain/attendance/DailyFloorStatusHelper';
 import {
-  BRANCH_QR_ROTATION_MINUTES,
+  BRANCH_QR_ROTATION_SECONDS,
+  BRANCH_QR_WINDOW_MS,
   buildBranchQrPayload,
   formatQrCountdown,
   getBranchQrSecondsRemaining,
@@ -34,8 +36,10 @@ import { DEFAULT_GEOFENCE_RADIUS_M } from '../../domain/attendance/GeofenceHelpe
 import type { LeaveRequest, Location, Shift, ShiftLog, Staff } from '../../types/database.types';
 import { CameraCaptureModal } from '../../components/CameraCaptureModal';
 import { EarlyLogoutModal } from '../../components/EarlyLogoutModal';
+import { KioskExitModal } from '../../components/KioskExitModal';
 import {
   KioskManagerOverrideModal,
+  canAuthorizeKioskOverride,
   type ManagerOverrideSelection
 } from '../../components/KioskManagerOverrideModal';
 import { PunchStatusToast, type PunchToastState } from '../../components/PunchStatusToast';
@@ -45,7 +49,7 @@ import { TableAccessBanner, extractLoadErrorMessage } from '../../components/Tab
 import { formatManilaTime } from '../../core/utils/timeFormat';
 import { CalleCafeLogo } from '../../components/CalleCafeLogo';
 
-type KioskBoardFilter = 'ALL' | KioskOperationalStatusKey;
+type KioskBoardFilter = 'ALL' | KioskPriorityStatusKey;
 
 interface VerifiedKioskSubject {
   staff: Staff;
@@ -57,27 +61,30 @@ interface VerifiedKioskSubject {
 
 const KIOSK_FILTER_TABS: ReadonlyArray<{ key: KioskBoardFilter; label: string }> = [
   { key: 'ALL', label: 'All' },
+  { key: 'ON_DUTY', label: 'On Duty' },
   { key: 'ON_BREAK', label: 'On Break' },
-  { key: 'BREAK_IN', label: 'Break In' },
-  { key: 'TIMED_OUT', label: 'Out' },
+  { key: 'NO_LOGIN_YET', label: 'No Login Yet' },
   { key: 'LATE', label: 'Late' },
   { key: 'NO_SHOW', label: 'No-Show' },
+  { key: 'TIMED_OUT', label: 'Out' },
   { key: 'REST_DAY', label: 'Rest Day' }
 ];
 
-function kioskStatusAccent(status: KioskOperationalStatusKey): string {
+function kioskStatusAccent(status: KioskPriorityStatusKey): string {
   switch (status) {
-    case 'BREAK_IN':
+    case 'ON_DUTY':
       return 'text-emerald-300';
     case 'ON_BREAK':
     case 'LATE':
       return 'text-amber-300';
+    case 'NO_LOGIN_YET':
+      return 'text-caramel';
     case 'NO_SHOW':
       return 'text-red-300';
     case 'TIMED_OUT':
       return 'text-sky-300';
     case 'REST_DAY':
-      return 'text-latte/65';
+      return 'text-latte/60';
   }
 }
 
@@ -90,6 +97,8 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
   const [camOpen, setCamOpen] = useState(false);
   const [empQrScanOpen, setEmpQrScanOpen] = useState(false);
   const [managerOverrideOpen, setManagerOverrideOpen] = useState(false);
+  const [exitLockOpen, setExitLockOpen] = useState(false);
+  const [wifiSyncBusy, setWifiSyncBusy] = useState(false);
   const [branchQrDataUrl, setBranchQrDataUrl] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<PunchAction | null>(null);
   const [pendingSubject, setPendingSubject] = useState<VerifiedKioskSubject | null>(null);
@@ -120,7 +129,7 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
   }, []);
   const dismissToast = useCallback(() => setPunchToast(null), []);
 
-  const load = async () => {
+  const load = useCallback(async () => {
     const [locsRes, logsRes, staffRes, shiftsRes, leavesRes] = await Promise.allSettled([
       repos.locations.list(),
       repos.shiftLogs.list(),
@@ -131,9 +140,12 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
     const errors: string[] = [];
     if (locsRes.status === 'fulfilled') {
       setLocations(locsRes.value);
-      if (locsRes.value.length > 0 && !locsRes.value.some((l) => l.name === branch)) {
-        setBranch(locsRes.value[0].name);
-      }
+      setBranch((prev) => {
+        if (locsRes.value.length > 0 && !locsRes.value.some((l) => l.name === prev)) {
+          return locsRes.value[0].name;
+        }
+        return prev;
+      });
     } else {
       errors.push(extractLoadErrorMessage('locations', locsRes.reason));
     }
@@ -149,15 +161,56 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
     if (leavesRes.status === 'fulfilled') setAllLeaves(leavesRes.value);
 
     setLoadErrors(errors);
-  };
+  }, []);
 
   useEffect(() => {
-    load();
+    void load();
     const secTimer = window.setInterval(() => setClock(new Date()), 1000);
     const refreshTimer = window.setInterval(() => { void load(); }, 30_000);
+
+    const handleResume = () => {
+      if (document.visibilityState === 'visible') {
+        setClock(new Date());
+        void load();
+      }
+    };
+    const handleOnline = () => {
+      void load();
+    };
+    document.addEventListener('visibilitychange', handleResume);
+    window.addEventListener('online', handleOnline);
+
     return () => {
       window.clearInterval(secTimer);
       window.clearInterval(refreshTimer);
+      document.removeEventListener('visibilitychange', handleResume);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [load]);
+
+  // 24/7 Screen Wake Lock so store tablets stay awake across overnight shifts
+  useEffect(() => {
+    let sentinel: { release: () => Promise<void> } | null = null;
+    const requestWakeLock = async () => {
+      try {
+        const nav = navigator as Navigator & {
+          wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+        };
+        if (nav.wakeLock && document.visibilityState === 'visible') {
+          sentinel = await nav.wakeLock.request('screen');
+        }
+      } catch {
+        // Ignore on browsers/iframes where wakeLock is unavailable
+      }
+    };
+    void requestWakeLock();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void requestWakeLock();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible);
+      void sentinel?.release().catch(() => undefined);
     };
   }, []);
 
@@ -168,21 +221,21 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
 
   const selectedLocation = locations.find((l) => l.name === branch) ?? null;
 
-  // 20-Minute Rotating Branch QR (auto-updates at every 20-min boundary with zero extra DB writes)
+  // 60-Second Rotating Branch QR (auto-updates every minute with 15s edge grace; defeats remote QR texting)
   const nowMs = clock.getTime();
   const qrWindowIndex = getBranchQrWindowIndex(nowMs);
   const qrSecondsRemaining = getBranchQrSecondsRemaining(nowMs);
   const branchQrPayload = useMemo(
-    () => buildBranchQrPayload(branch, qrWindowIndex * BRANCH_QR_ROTATION_MINUTES * 60 * 1000),
+    () => buildBranchQrPayload(branch, qrWindowIndex * BRANCH_QR_WINDOW_MS),
     [branch, qrWindowIndex]
   );
 
-  // Privacy-filtered Kiosk branch board (ONLY Rest Day, On Break, Break In, Timed Out, Late, No-Show — no VL/SL)
+  // 24/7 Prioritized Kiosk Floor Board: On Duty first, On Break, No Login Yet (1h before shift), Late, No-Show, Out, Rest Day (zero VL/SL)
   const todayIso = todayManilaIso();
   const currentHHMM = nowManilaHHMM();
 
   const kioskBoardRows = useMemo(() => {
-    const { rows } = buildDailyBranchFloorStatus({
+    return buildKioskPriorityBoard({
       date: todayIso,
       nowHHMM: currentHHMM,
       todayIso,
@@ -192,65 +245,71 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
       leaves: allLeaves,
       branchFilter: branch
     });
-    return filterKioskOperationalRows(rows);
   }, [todayIso, currentHHMM, allStaff, allShifts, allLogs, allLeaves, branch]);
 
   const kioskCounts = useMemo(() => {
     const counts: Record<KioskBoardFilter, number> = {
       ALL: kioskBoardRows.length,
+      ON_DUTY: 0,
       ON_BREAK: 0,
-      BREAK_IN: 0,
-      TIMED_OUT: 0,
+      NO_LOGIN_YET: 0,
       LATE: 0,
       NO_SHOW: 0,
+      TIMED_OUT: 0,
       REST_DAY: 0
     };
     for (const r of kioskBoardRows) {
-      if (r.status in counts) {
-        counts[r.status as KioskOperationalStatusKey]++;
-      }
+      counts[r.kiosk_status]++;
     }
     return counts;
   }, [kioskBoardRows]);
 
   const visibleBoardRows = useMemo(() => {
     if (boardFilter === 'ALL') return kioskBoardRows;
-    return kioskBoardRows.filter((r) => r.status === boardFilter);
+    return kioskBoardRows.filter((r) => r.kiosk_status === boardFilter);
   }, [kioskBoardRows, boardFilter]);
 
-  // Verified employee's live shift & log status for today
-  const subjectTodayLog = useMemo(() => {
+  // Verified employee's live shift & log status (supports open overnight shifts across midnight on 24/7 branches)
+  const subjectActiveLog = useMemo(() => {
     if (!verifiedSubject) return null;
-    return findDailyShiftLog(allLogs, verifiedSubject.staff.emp_id, todayIso);
+    return findActiveOrTodayShiftLog(allLogs, verifiedSubject.staff.emp_id, todayIso);
   }, [verifiedSubject, allLogs, todayIso]);
 
-  const subjectTodayShift = useMemo(() => {
+  const subjectActiveShift = useMemo(() => {
     if (!verifiedSubject) return null;
-    return (
-      allShifts.find(
-        (s) => s.emp_id === verifiedSubject.staff.emp_id && s.date === todayIso && !s.is_standby
-      ) ?? null
+    const targetDate = subjectActiveLog?.date ?? todayIso;
+    const direct = allShifts.find(
+      (s) => s.emp_id === verifiedSubject.staff.emp_id && s.date === targetDate && !s.is_standby
     );
-  }, [verifiedSubject, allShifts, todayIso]);
+    if (direct) return direct;
+    if (targetDate !== todayIso) {
+      return (
+        allShifts.find(
+          (s) => s.emp_id === verifiedSubject.staff.emp_id && s.date === prevIsoDate(todayIso) && !s.is_standby
+        ) ?? null
+      );
+    }
+    return null;
+  }, [verifiedSubject, subjectActiveLog?.date, allShifts, todayIso]);
 
   const subjectCutoff = useMemo(() => {
-    if (!subjectTodayShift || subjectTodayLog?.time_in) return null;
-    return evaluateTimeInCutoff(subjectTodayShift.start_time, currentHHMM);
-  }, [subjectTodayShift, subjectTodayLog?.time_in, currentHHMM]);
+    if (!subjectActiveShift || subjectActiveLog?.time_in) return null;
+    return evaluateTimeInCutoff(subjectActiveShift.start_time, currentHHMM);
+  }, [subjectActiveShift, subjectActiveLog?.time_in, currentHHMM]);
 
   const subjectNoShowBlocked = Boolean(subjectCutoff && !subjectCutoff.allowed);
-  const canTimeIn = Boolean(verifiedSubject) && !subjectTodayLog?.time_in && !subjectNoShowBlocked;
+  const canTimeIn = Boolean(verifiedSubject) && !subjectActiveLog?.time_in && !subjectNoShowBlocked;
   const canBreakStart = Boolean(
-    verifiedSubject && subjectTodayLog?.time_in && !subjectTodayLog.time_out && !subjectTodayLog.break_start
+    verifiedSubject && subjectActiveLog?.time_in && !subjectActiveLog.time_out && !subjectActiveLog.break_start
   );
   const canBreakEnd = Boolean(
     verifiedSubject &&
-      subjectTodayLog?.time_in &&
-      !subjectTodayLog.time_out &&
-      subjectTodayLog.break_start &&
-      !subjectTodayLog.break_end
+      subjectActiveLog?.time_in &&
+      !subjectActiveLog.time_out &&
+      subjectActiveLog.break_start &&
+      !subjectActiveLog.break_end
   );
-  const canTimeOut = Boolean(verifiedSubject && subjectTodayLog?.time_in && !subjectTodayLog.time_out);
+  const canTimeOut = Boolean(verifiedSubject && subjectActiveLog?.time_in && !subjectActiveLog.time_out);
 
   const generateOtp = () => {
     const code = String(Math.floor(100000 + Math.random() * 900000));
@@ -263,10 +322,35 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
     });
   };
 
+  const handleSyncStoreWifi = async () => {
+    if (!canAuthorizeKioskOverride(sessionUser?.role)) {
+      showToast('error', 'Manager Session Required', 'Only Manager, OIC, Supervisor, HR, Finance, or Admin can sync Store Wi-Fi IP.');
+      return;
+    }
+    setWifiSyncBusy(true);
+    try {
+      const existingCount = selectedLocation?.allowed_wifi_ips?.length ?? 0;
+      const mode: 'replace' | 'add' = existingCount > 0 ? 'add' : 'replace';
+      const res = await syncBranchStoreWifiIp(branch, mode);
+      if (!res.ok) {
+        showToast('error', 'Wi-Fi Sync Failed', res.error ?? 'Could not register this Store Wi-Fi IP.');
+        return;
+      }
+      showToast(
+        'success',
+        `Store Wi-Fi Synced — ${branch}`,
+        `Registered IP ${res.clientIp ?? 'verified'} (${res.allowed_wifi_ips?.length ?? 1} active router IP${(res.allowed_wifi_ips?.length ?? 1) === 1 ? '' : 's'}).`
+      );
+      await load();
+    } finally {
+      setWifiSyncBusy(false);
+    }
+  };
+
   const copyBranchQrCode = async () => {
     try {
       await navigator.clipboard.writeText(branchQrPayload);
-      showToast('success', 'Branch QR Code Copied', `Paste in Personal Portal → Scan Branch QR to test ${branch}.`);
+      showToast('success', 'Branch QR Code Copied', `Valid for ${qrSecondsRemaining}s. Paste in Personal Portal → Scan Branch QR to test ${branch}.`);
     } catch {
       showToast('warning', 'Copy Unavailable', branchQrPayload);
     }
@@ -278,7 +362,7 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
     link.href = branchQrDataUrl;
     link.download = `CalleCafe_BranchQR_${branch.replace(/\s+/g, '_')}.png`;
     link.click();
-    showToast('success', 'Branch QR Saved', 'You can upload this PNG in Personal Portal → Scan Branch QR to test.');
+    showToast('success', 'Branch QR Saved', `Valid for ${qrSecondsRemaining}s. Upload in Personal Portal → Scan Branch QR to test.`);
   };
 
   const findStaffByExactEmpId = (empId: string, pool: Staff[]): Staff | undefined => {
@@ -344,14 +428,14 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
     }
 
     // Check Early Shift Logout (15+ minutes early) before taking Time Out photo
-    if (action === 'TIME_OUT' && subjectTodayShift) {
-      const earlyCheck = evaluateEarlyTimeOut(subjectTodayShift.start_time, subjectTodayShift.end_time, nowManilaHHMM());
+    if (action === 'TIME_OUT' && subjectActiveShift) {
+      const earlyCheck = evaluateEarlyTimeOut(subjectActiveShift.start_time, subjectActiveShift.end_time, nowManilaHHMM());
       if (earlyCheck.isEarly) {
         setEarlyOutPrompt({
           subject: verifiedSubject,
           evalRes: earlyCheck,
-          scheduledStart: subjectTodayShift.start_time,
-          scheduledEnd: subjectTodayShift.end_time
+          scheduledStart: subjectActiveShift.start_time,
+          scheduledEnd: subjectActiveShift.end_time
         });
         return;
       }
@@ -424,7 +508,6 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
     );
 
     try {
-      // Parallelize GPS (using pre-warmed fix) + latest logs/shifts
       const [geoRes, logs, freshShifts] = await Promise.all([
         needsGps ? geolocationService.getCurrentPositionDetailed() : Promise.resolve(null),
         repos.shiftLogs.list(),
@@ -449,7 +532,7 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
 
       const today = todayManilaIso();
       const nowTime = nowManilaHHMM();
-      const existingLog = findDailyShiftLog(logs, staff.emp_id, today);
+      const existingLog = findActiveOrTodayShiftLog(logs, staff.emp_id, today);
 
       let baseHrNote = 'Valid';
 
@@ -486,7 +569,7 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
         employeeName: staff.name,
         homeBranch: staff.branch,
         workedBranch: branch,
-        manilaDate: today,
+        manilaDate: existingLog?.date ?? today,
         manilaTime: nowTime,
         photo,
         gpsLabel,
@@ -522,7 +605,7 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
           employeeDisplayName: displayName,
           encryptedEmployeeName: staff.name,
           branch,
-          date: today,
+          date: existingLog.date,
           scheduledStart: earlyOut.scheduledStart,
           scheduledEnd: earlyOut.scheduledEnd,
           actualTimeIn: existingLog.time_in ?? null,
@@ -566,6 +649,8 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
     }
   };
 
+  const configuredWifiCount = selectedLocation?.allowed_wifi_ips?.length ?? 0;
+
   return (
     <div className="min-h-screen bg-beanCore text-latte p-4 lg:p-8 safe-pt safe-pb">
       <div className="mx-auto max-w-6xl space-y-5">
@@ -573,10 +658,10 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <button
             type="button"
-            onClick={onExit}
-            className="inline-flex items-center gap-2 min-h-[44px] rounded-2xl bg-espresso border border-roast px-4 text-sm font-semibold hover:bg-roast transition-colors whitespace-nowrap shrink-0"
+            onClick={() => setExitLockOpen(true)}
+            className="inline-flex items-center gap-2 min-h-[44px] rounded-2xl bg-espresso border border-roast px-4 text-sm font-semibold hover:border-caramel hover:text-caramel transition-colors whitespace-nowrap shrink-0"
           >
-            <ArrowLeft className="h-4 w-4" /> Back to Portal
+            <Lock className="h-4 w-4 text-caramel" /> Exit Kiosk
           </button>
           <div className="flex flex-wrap items-center gap-2">
             <MapPin className="h-4 w-4 text-caramel shrink-0" />
@@ -587,23 +672,36 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
             >
               {locations.map((l) => <option key={l.id} value={l.name}>{l.name}</option>)}
             </select>
+            <button
+              type="button"
+              onClick={handleSyncStoreWifi}
+              disabled={wifiSyncBusy}
+              className="inline-flex items-center gap-2 min-h-[44px] rounded-2xl bg-espresso border border-roast px-3.5 text-xs font-semibold text-latte/90 hover:border-caramel hover:text-caramel transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+            >
+              <Wifi className="h-4 w-4 text-caramel" />
+              {wifiSyncBusy
+                ? 'Syncing Wi-Fi…'
+                : configuredWifiCount > 0
+                ? `Store Wi-Fi (${configuredWifiCount})`
+                : 'Sync Store Wi-Fi'}
+            </button>
             <button type="button" onClick={generateOtp} className="btn-caramel whitespace-nowrap shrink-0">
-              <ShieldCheck className="h-4 w-4" /> {otp ? `OTP: ${otp}` : 'Generate 6-Digit OTP'}
+              <ShieldCheck className="h-4 w-4" /> {otp ? `OTP: ${otp}` : 'Generate OTP'}
             </button>
           </div>
         </div>
 
         <div className="grid gap-5 lg:grid-cols-12 items-start">
-          {/* Clock, Rotating Branch QR & Pure QR Terminal */}
+          {/* Clock, 60-Second Rotating Branch QR & Pure QR Terminal */}
           <div className="lg:col-span-7 space-y-5">
-            {/* Live Clock + 20-Minute Rotating Branch QR */}
+            {/* Live Clock + 60-Second Rotating Branch QR */}
             <div className="relative overflow-hidden rounded-3xl bg-roast border border-caramel/25 p-5 sm:p-6 shadow-roast">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-5">
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-2.5">
                     <CalleCafeLogo variant="mark" tone="light" />
                     <p className="text-xs font-semibold uppercase tracking-[0.22em] text-caramel">
-                      Pure QR Store Kiosk
+                      Pure QR Store Kiosk · 24/7 Live
                     </p>
                   </div>
                   <div className="mt-2 font-mono text-4xl sm:text-5xl font-bold tracking-wider tabular-nums">
@@ -613,11 +711,11 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                     {clock.toLocaleDateString('en-PH', { timeZone: 'Asia/Manila', weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })} · {branch}
                   </p>
                   <p className="mt-2 text-xs text-latte/60 tabular-nums">
-                    GPS ({selectedLocation?.geofence_radius_m ?? DEFAULT_GEOFENCE_RADIUS_M}m) &amp; selfie on Time In/Out · Instant breaks (no GPS) · 30m No-Show cutoff
+                    GPS ({selectedLocation?.geofence_radius_m ?? DEFAULT_GEOFENCE_RADIUS_M}m) &amp; selfie on Time In/Out · 60s anti-spoof QR · Instant breaks · Auto-sync every 30s
                   </p>
                 </div>
 
-                {/* Live 20-Minute Rotating Branch QR Panel for Logged-In Staff Phones */}
+                {/* Live 60-Second Rotating Branch QR Panel for Logged-In Staff Phones */}
                 <div className="shrink-0 rounded-2xl bg-beanCore/90 border border-caramel/35 p-3.5 flex flex-col items-center text-center w-full sm:w-[196px]">
                   <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-caramel">
                     Staff Mobile QR
@@ -626,7 +724,7 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                     <QrCodeImage
                       value={branchQrPayload}
                       size={132}
-                      alt={`Live rotating attendance QR for ${branch}`}
+                      alt={`Live 60-second rotating attendance QR for ${branch}`}
                       onDataUrlReady={setBranchQrDataUrl}
                     />
                   </div>
@@ -634,7 +732,7 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                     Rotates in {formatQrCountdown(qrSecondsRemaining)}
                   </p>
                   <p className="text-[10px] text-latte/55 leading-tight mt-0.5">
-                    Scan from Personal Portal · {BRANCH_QR_ROTATION_MINUTES}m window
+                    {BRANCH_QR_ROTATION_SECONDS}s anti-spoof token · Store Wi-Fi required
                   </p>
                   <div className="mt-2 flex items-center gap-1.5 w-full">
                     <button
@@ -661,15 +759,13 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
             <div className="rounded-3xl bg-espresso border border-roast p-6">
               {!verifiedSubject ? (
                 <div className="space-y-6">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                    <div className="space-y-1">
-                      <h2 className="font-heading text-xl font-bold text-latte">
-                        Company ID QR Check-In
-                      </h2>
-                      <p className="text-sm text-latte/70">
-                        Scan the back of your printed or digital Calle Cafe Company ID Card to load your punch controls.
-                      </p>
-                    </div>
+                  <div className="space-y-1">
+                    <h2 className="font-heading text-xl font-bold text-latte">
+                      Company ID QR Check-In
+                    </h2>
+                    <p className="text-sm text-latte/70">
+                      Scan the back of your printed or digital Calle Cafe Company ID Card to load your punch controls.
+                    </p>
                   </div>
 
                   <button
@@ -727,40 +823,40 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                     </button>
                   </div>
 
-                  {/* Today's Shift & Live Punch Trail */}
+                  {/* Active Shift & Live Punch Trail */}
                   <div className="rounded-2xl border border-roast bg-beanCore px-4 py-3 text-xs text-latte/75 flex flex-wrap items-center gap-x-3 gap-y-1 tabular-nums">
                     <span>
                       Shift:{' '}
                       <strong className="text-latte">
-                        {subjectTodayShift
-                          ? `${formatManilaTime(subjectTodayShift.start_time)} – ${formatManilaTime(subjectTodayShift.end_time)}`
+                        {subjectActiveShift
+                          ? `${formatManilaTime(subjectActiveShift.start_time)} – ${formatManilaTime(subjectActiveShift.end_time)}`
                           : 'No shift scheduled'}
                       </strong>
                     </span>
                     <span className="text-latte/30" aria-hidden="true">·</span>
                     <span>
-                      Time In: <strong className="text-latte">{formatManilaTime(subjectTodayLog?.time_in)}</strong>
+                      Time In: <strong className="text-latte">{formatManilaTime(subjectActiveLog?.time_in)}</strong>
                     </span>
                     <span className="text-latte/30" aria-hidden="true">·</span>
                     <span>
                       Break:{' '}
                       <strong className="text-latte">
-                        {subjectTodayLog?.break_start
-                          ? `${formatManilaTime(subjectTodayLog.break_start)} – ${
-                              subjectTodayLog.break_end ? formatManilaTime(subjectTodayLog.break_end) : 'Active'
+                        {subjectActiveLog?.break_start
+                          ? `${formatManilaTime(subjectActiveLog.break_start)} – ${
+                              subjectActiveLog.break_end ? formatManilaTime(subjectActiveLog.break_end) : 'Active'
                             }`
                           : '—'}
                       </strong>
                     </span>
                     <span className="text-latte/30" aria-hidden="true">·</span>
                     <span>
-                      Time Out: <strong className="text-latte">{formatManilaTime(subjectTodayLog?.time_out)}</strong>
+                      Time Out: <strong className="text-latte">{formatManilaTime(subjectActiveLog?.time_out)}</strong>
                     </span>
                   </div>
 
-                  {subjectNoShowBlocked && subjectTodayShift && subjectCutoff && (
+                  {subjectNoShowBlocked && subjectActiveShift && subjectCutoff && (
                     <div className="rounded-2xl border border-red-400/35 bg-red-950/50 px-4 py-3 text-xs font-semibold text-red-200">
-                      Time In locked (No-Show): Scheduled {formatManilaTime(subjectTodayShift.start_time)} (+{subjectCutoff.lateMinutes}m elapsed, past the 30-minute cutoff). Contact Manager or HR.
+                      Time In locked (No-Show): Scheduled {formatManilaTime(subjectActiveShift.start_time)} (+{subjectCutoff.lateMinutes}m elapsed, past the 30-minute cutoff). Contact Manager or HR.
                     </div>
                   )}
 
@@ -808,18 +904,18 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
             </div>
           </div>
 
-          {/* Privacy-Focused Branch Operational Floor Board (On Break, Break In, Out, Late, No-Show, Rest Day only) */}
+          {/* 24/7 Priority Branch Floor Board (On Duty first, 1-hour No Login Yet window, zero VL/SL) */}
           <div className="lg:col-span-5 rounded-3xl bg-espresso border border-roast p-6 flex flex-col gap-4">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 className="font-heading text-lg font-bold text-latte">Branch Floor Status</h2>
                 <p className="text-xs text-latte/60 mt-0.5 tabular-nums">
-                  {branch} · {todayIso} · Operational status only
+                  {branch} · On Duty prioritized · No Login Yet shows 1h before shift
                 </p>
               </div>
               <button
                 type="button"
-                onClick={load}
+                onClick={() => void load()}
                 aria-label="Refresh floor board"
                 className="inline-flex items-center justify-center rounded-xl border border-roast bg-beanCore h-9 w-9 text-latte/75 hover:border-caramel hover:text-caramel transition-colors shrink-0"
               >
@@ -827,7 +923,7 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
               </button>
             </div>
 
-            {/* Filter Strip (Strict operational categories — VL/SL intentionally excluded) */}
+            {/* Filter Strip (On Duty first; VL/SL intentionally excluded) */}
             <div className="flex flex-wrap gap-1.5">
               {KIOSK_FILTER_TABS.map((tab) => {
                 const active = boardFilter === tab.key;
@@ -853,14 +949,14 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
             <div className="space-y-2.5 max-h-[560px] overflow-y-auto pr-1">
               {visibleBoardRows.length === 0 ? (
                 <div className="rounded-2xl bg-beanCore border border-roast/80 p-6 text-center text-xs text-latte/60">
-                  No staff currently in {boardFilter === 'ALL' ? 'operational status categories' : KIOSK_FILTER_TABS.find((t) => t.key === boardFilter)?.label} for {branch}.
+                  No staff currently in {boardFilter === 'ALL' ? 'active shift categories' : KIOSK_FILTER_TABS.find((t) => t.key === boardFilter)?.label} for {branch}.
                 </div>
               ) : (
                 visibleBoardRows.map((row) => {
-                  const accent = kioskStatusAccent(row.status as KioskOperationalStatusKey);
+                  const accent = kioskStatusAccent(row.kiosk_status);
                   return (
                     <div
-                      key={row.emp_id}
+                      key={`${row.emp_id}-${row.is_overnight_carryover ? 'ov' : 'td'}`}
                       className="rounded-2xl bg-beanCore border border-roast/80 px-4 py-3 flex items-center justify-between gap-3"
                     >
                       <div className="min-w-0">
@@ -880,7 +976,7 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
                         </p>
                       </div>
                       <span className={`shrink-0 text-xs font-bold whitespace-nowrap tabular-nums ${accent}`}>
-                        {row.status_label}
+                        {row.kiosk_label}
                       </span>
                     </div>
                   );
@@ -915,6 +1011,17 @@ export const KioskView: React.FC<{ onExit: () => void }> = ({ onExit }) => {
         }
         onSelect={handleManagerOverrideSelect}
         onClose={() => setManagerOverrideOpen(false)}
+      />
+
+      <KioskExitModal
+        open={exitLockOpen}
+        defaultEmpId={sessionUser?.emp_id ?? ''}
+        staffList={allStaff}
+        onUnlockExit={() => {
+          setExitLockOpen(false);
+          onExit();
+        }}
+        onClose={() => setExitLockOpen(false)}
       />
 
       <EarlyLogoutModal

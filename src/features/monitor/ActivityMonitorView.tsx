@@ -25,6 +25,7 @@ import type {
   Staff
 } from '../../types/database.types';
 import { PunchPhotoAuditModal } from '../../components/PunchPhotoAuditModal';
+import { FloorBoardSkeleton } from '../../components/Skeleton';
 import { TableAccessBanner, extractLoadErrorMessage } from '../../components/TableAccessBanner';
 
 type MonitorTab = 'floor' | 'punches' | 'logins';
@@ -74,6 +75,7 @@ export const ActivityMonitorView: React.FC<{ onOpenApprovals?: () => void }> = (
   const [auditLog, setAuditLog] = useState<ShiftLog | null>(null);
   const [submittingInvalidation, setSubmittingInvalidation] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [initialLoaded, setInitialLoaded] = useState(false);
   const [loadErrors, setLoadErrors] = useState<string[]>([]);
   const [nowClock, setNowClock] = useState(() => ({
     today: todayManilaIso(),
@@ -144,6 +146,7 @@ export const ActivityMonitorView: React.FC<{ onOpenApprovals?: () => void }> = (
     setNowClock({ today: todayManilaIso(), hhmm: nowManilaHHMM() });
     setLoadErrors(errors);
     setLoading(false);
+    setInitialLoaded(true);
   };
 
   useEffect(() => {
@@ -338,6 +341,10 @@ export const ActivityMonitorView: React.FC<{ onOpenApprovals?: () => void }> = (
 
   const missingLoginTable = isAdmin && loadErrors.some((e) => /login_events/i.test(e));
   const currentTab: MonitorTab = !isAdmin && activeTab === 'logins' ? 'floor' : activeTab;
+
+  if (!initialLoaded && loading) {
+    return <FloorBoardSkeleton />;
+  }
 
   return (
     <div className="space-y-6">

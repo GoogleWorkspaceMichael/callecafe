@@ -127,6 +127,10 @@ export const DEFAULT_BRANCH_SHIFT_TEMPLATES: BranchShiftTemplate[] = [
 
 export function createSeedDatabase(crypto: ICryptoService): CalleDatabase {
   const today = todayIso();
+  const daysAgo = (n: number): string => {
+    const [y, m, d] = today.split('-').map(Number);
+    return new Date(Date.UTC(y, (m ?? 1) - 1, (d ?? 1) - n)).toISOString().slice(0, 10);
+  };
   const enc = (name: string) => crypto.encryptName(name);
 
   const locations: Location[] = [
@@ -188,7 +192,8 @@ export function createSeedDatabase(crypto: ICryptoService): CalleDatabase {
     mkStaff({ emp_id: 'CC-106', name: 'Bea Navarro', role: 'Barista', secondary_roles: ['Dining'], branch: 'Calle Tagaytay', rate: 65, restriction: 'Tuesday' }),
     mkStaff({ emp_id: 'CC-107', name: 'Kevin Garcia', role: 'Barista', secondary_roles: ['Kitchen'], branch: 'Calle Baguio', rate: 58.75, strikes: 3, account_status: 'Suspended', restriction: 'Thursday' }),
     mkStaff({ emp_id: 'CC-108', name: 'Lara Ramos', role: 'Barista', secondary_roles: ['Counter'], branch: 'Calle Montalban', rate: 65, is_setup_complete: false, restriction: 'Sunday' }),
-    mkStaff({ emp_id: 'CC-109', name: 'Enzo Dizon', role: 'Supervisor', secondary_roles: ['Maintenance'], branch: 'Calle Admin', pay_type: 'Fixed', rate: 112, allowance: 250 })
+    mkStaff({ emp_id: 'CC-109', name: 'Enzo Dizon', role: 'Supervisor', secondary_roles: ['Maintenance'], branch: 'Calle Admin', pay_type: 'Fixed', rate: 112, allowance: 250 }),
+    mkStaff({ emp_id: 'CC-110', name: 'Carlo Bautista', role: 'Pastry', secondary_roles: ['Logistics'], branch: 'Calle Pastry', rate: 88, allowance: 150, restriction: 'Monday' })
   ];
 
   const shifts: Shift[] = [
@@ -275,8 +280,204 @@ export function createSeedDatabase(crypto: ICryptoService): CalleDatabase {
   ];
 
   const supply_requests: SupplyRequest[] = [
-    { id: 'SUP-1', item: 'Don Gabriel Espresso Beans (1kg)', qty: 20, unit: 'bags', reason: 'Weekend peak projection', requested_by: 'Marco Villanueva', branch: 'Calle Taft', req_type: 'Beans', status: 'Pending', assigned_driver: null, verified_qty: null, verification_note: null, verified_by: null, created_at: today },
-    { id: 'SUP-2', item: 'Croissant Dough Trays', qty: 14, unit: 'trays', reason: 'Morning bake replenishment', requested_by: 'Trisha Lim', branch: 'Calle Tagaytay', req_type: 'Pastry', status: 'In Transit', assigned_driver: 'Rodel (Van #2)', verified_qty: null, verification_note: null, verified_by: null, created_at: today }
+    // Historical verified deliveries for Branch Supply Monitor (Taft Fresh Milk -> learned ~3 L/day -> ~1d remaining!)
+    {
+      id: 'SUP-HIST-1',
+      item: 'Fresh Barista Milk (12 L) + 1 more item',
+      qty: 16,
+      unit: 'L',
+      reason: 'Regular weekly milk & syrup replenishment',
+      requested_by: 'Marco Villanueva',
+      branch: 'Calle Taft',
+      req_type: 'Dairy',
+      status: 'Verified',
+      assigned_driver: 'Carlo Bautista (Van #1)',
+      verified_qty: 16,
+      verification_note: 'All sealed and chilled at 4°C.',
+      verified_by: 'Marco Villanueva',
+      dispatched_at: daysAgo(7),
+      dispatched_by: 'Bianca Reyes',
+      delivered_at: daysAgo(7),
+      delivered_by: 'Carlo Bautista',
+      verified_at: daysAgo(7),
+      items: [
+        { id: 'SH1-1', name: 'Fresh Barista Milk', flavor: null, category: 'Dairy', unit: 'L', requested_qty: 12, received_qty: 12 },
+        { id: 'SH1-2', name: 'Vanilla Syrup', flavor: null, category: 'Syrup', unit: 'L', requested_qty: 4, received_qty: 4 }
+      ],
+      created_at: daysAgo(7)
+    },
+    {
+      id: 'SUP-HIST-2',
+      item: 'Fresh Barista Milk (12 L)',
+      qty: 12,
+      unit: 'L',
+      reason: 'Mid-week dairy restock',
+      requested_by: 'Marco Villanueva',
+      branch: 'Calle Taft',
+      req_type: 'Dairy',
+      status: 'Verified',
+      assigned_driver: 'Carlo Bautista (Van #1)',
+      verified_qty: 12,
+      verification_note: 'Exact Match.',
+      verified_by: 'Marco Villanueva',
+      dispatched_at: daysAgo(3),
+      dispatched_by: 'Bianca Reyes',
+      delivered_at: daysAgo(3),
+      delivered_by: 'Carlo Bautista',
+      verified_at: daysAgo(3),
+      items: [
+        { id: 'SH2-1', name: 'Fresh Barista Milk', flavor: null, category: 'Dairy', unit: 'L', requested_qty: 12, received_qty: 12 }
+      ],
+      created_at: daysAgo(3)
+    },
+    // Tagaytay Almond Croissant baseline (15 pcs every 2d) followed by a 2x weekend surge (30 pcs)
+    {
+      id: 'SUP-HIST-3',
+      item: 'Croissant · Almond (15 pcs)',
+      qty: 15,
+      unit: 'pcs',
+      reason: 'Regular bake allocation',
+      requested_by: 'Trisha Lim',
+      branch: 'Calle Tagaytay',
+      req_type: 'Pastry',
+      status: 'Verified',
+      assigned_driver: 'Rodel (Van #2)',
+      verified_qty: 15,
+      verification_note: 'Fresh and crisp.',
+      verified_by: 'Trisha Lim',
+      dispatched_at: daysAgo(5),
+      dispatched_by: 'Bianca Reyes',
+      delivered_at: daysAgo(5),
+      delivered_by: 'Rodel (Van #2)',
+      verified_at: daysAgo(5),
+      items: [
+        { id: 'SH3-1', name: 'Croissant', flavor: 'Almond', category: 'Pastry', unit: 'pcs', requested_qty: 15, received_qty: 15 }
+      ],
+      created_at: daysAgo(5)
+    },
+    {
+      id: 'SUP-HIST-4',
+      item: 'Croissant · Almond (15 pcs)',
+      qty: 15,
+      unit: 'pcs',
+      reason: 'Regular bake allocation',
+      requested_by: 'Trisha Lim',
+      branch: 'Calle Tagaytay',
+      req_type: 'Pastry',
+      status: 'Verified',
+      assigned_driver: 'Rodel (Van #2)',
+      verified_qty: 15,
+      verification_note: 'Exact Match.',
+      verified_by: 'Trisha Lim',
+      dispatched_at: daysAgo(3),
+      dispatched_by: 'Bianca Reyes',
+      delivered_at: daysAgo(3),
+      delivered_by: 'Rodel (Van #2)',
+      verified_at: daysAgo(3),
+      items: [
+        { id: 'SH4-1', name: 'Croissant', flavor: 'Almond', category: 'Pastry', unit: 'pcs', requested_qty: 15, received_qty: 15 }
+      ],
+      created_at: daysAgo(3)
+    },
+    {
+      id: 'SUP-HIST-5',
+      item: 'Croissant · Almond (30 pcs)',
+      qty: 30,
+      unit: 'pcs',
+      reason: 'Long weekend tourist rush',
+      surge_reason: 'Weekend / Holiday Rush',
+      requested_by: 'Trisha Lim',
+      branch: 'Calle Tagaytay',
+      req_type: 'Pastry',
+      status: 'Verified',
+      assigned_driver: 'Rodel (Van #2)',
+      verified_qty: 30,
+      verification_note: 'All 30 pcs received intact.',
+      verified_by: 'Trisha Lim',
+      dispatched_at: daysAgo(1),
+      dispatched_by: 'Bianca Reyes',
+      delivered_at: daysAgo(1),
+      delivered_by: 'Rodel (Van #2)',
+      verified_at: daysAgo(1),
+      items: [
+        { id: 'SH5-1', name: 'Croissant', flavor: 'Almond', category: 'Pastry', unit: 'pcs', requested_qty: 30, received_qty: 30, tray_count: 3, pcs_per_tray: 10 }
+      ],
+      created_at: daysAgo(1)
+    },
+    // Active Shopee-style stage 1: To Ship (waiting for Calle Pastry dispatch)
+    {
+      id: 'SUP-1',
+      item: 'Croissant (3 flavors · 50 pcs) + 2 more items',
+      qty: 66,
+      unit: 'pcs',
+      reason: 'Morning pastry display & syrup replenishment',
+      requested_by: 'Marco Villanueva',
+      branch: 'Calle Taft',
+      req_type: 'Pastry',
+      status: 'Pending',
+      assigned_driver: null,
+      verified_qty: null,
+      verification_note: null,
+      verified_by: null,
+      items: [
+        { id: 'S1-1', name: 'Croissant', flavor: 'Plain Butter', category: 'Pastry', unit: 'pcs', requested_qty: 20, received_qty: null, tray_count: 2, pcs_per_tray: 10 },
+        { id: 'S1-2', name: 'Croissant', flavor: 'Almond', category: 'Pastry', unit: 'pcs', requested_qty: 15, received_qty: null },
+        { id: 'S1-3', name: 'Croissant', flavor: 'Pain au Chocolat', category: 'Pastry', unit: 'pcs', requested_qty: 15, received_qty: null },
+        { id: 'S1-4', name: 'Caramel Syrup', flavor: null, category: 'Syrup', unit: 'L', requested_qty: 4, received_qty: null },
+        { id: 'S1-5', name: 'Don Gabriel Espresso Beans', flavor: null, category: 'Beans', unit: 'kg', requested_qty: 12, received_qty: null }
+      ],
+      created_at: today
+    },
+    // Active Shopee-style stage 2: To Receive (In Transit — waiting for Calle Pastry arrival photo)
+    {
+      id: 'SUP-2',
+      item: 'Croissant · Matcha Cream + 2 more items',
+      qty: 42,
+      unit: 'pcs',
+      reason: 'Morning bake & barista milk dispatch',
+      requested_by: 'Trisha Lim',
+      branch: 'Calle Tagaytay',
+      req_type: 'Pastry',
+      status: 'In Transit',
+      assigned_driver: 'Carlo Bautista (Van #2)',
+      dispatched_at: today,
+      dispatched_by: 'Bianca Reyes',
+      verified_qty: null,
+      verification_note: null,
+      verified_by: null,
+      items: [
+        { id: 'S2-1', name: 'Croissant', flavor: 'Matcha Cream', category: 'Pastry', unit: 'pcs', requested_qty: 18, received_qty: null },
+        { id: 'S2-2', name: 'Croissant', flavor: 'Ham & Cheese', category: 'Pastry', unit: 'pcs', requested_qty: 12, received_qty: null },
+        { id: 'S2-3', name: 'Fresh Barista Milk', flavor: null, category: 'Dairy', unit: 'L', requested_qty: 12, received_qty: null }
+      ],
+      created_at: today
+    },
+    // Active Shopee-style stage 3: Arrived / To Confirm (waiting for Manager quantity verification)
+    {
+      id: 'SUP-3',
+      item: 'Barista Oat Milk (8 L) + 1 more item',
+      qty: 11,
+      unit: 'L',
+      reason: 'Mid-day barista bar top-up',
+      requested_by: 'Marco Villanueva',
+      branch: 'Calle Taft',
+      req_type: 'Dairy',
+      status: 'Delivered',
+      assigned_driver: 'Carlo Bautista (Van #1)',
+      dispatched_at: today,
+      dispatched_by: 'Bianca Reyes',
+      delivered_at: today,
+      delivered_by: 'Carlo Bautista',
+      delivery_note: 'Dropped off at Taft back counter chilled storage.',
+      verified_qty: null,
+      verification_note: null,
+      verified_by: null,
+      items: [
+        { id: 'S3-1', name: 'Barista Oat Milk', flavor: null, category: 'Dairy', unit: 'L', requested_qty: 8, received_qty: null },
+        { id: 'S3-2', name: 'Hazelnut Syrup', flavor: null, category: 'Syrup', unit: 'L', requested_qty: 3, received_qty: null }
+      ],
+      created_at: today
+    }
   ];
 
   const deliveries: Delivery[] = [
@@ -293,6 +494,9 @@ export function createSeedDatabase(crypto: ICryptoService): CalleDatabase {
       id: 'REC-1',
       name: 'Spanish Latte',
       category: 'SIGNATURE ESPRESSO',
+      yield_note: '16 oz Iced Glass',
+      prep_time: '3 mins',
+      serving_note: 'Present with clean crema marbling and strawless sip lid; advise guest to stir gently if preferred sweeter.',
       ingredients: '• 18g Don Gabriel House Blend (Fine)\n• 38g Double Espresso Yield\n• 30g Sweetened Condensed Milk\n• 140ml Whole Barista Milk (cold)\n• 160g Crystal Ice\n• Pinch of Ceylon Cinnamon (optional)',
       instructions: '1. Add 30g sweetened condensed milk directly to chilled serving glass.\n2. Pull 38g double shot espresso over 27–29s directly onto condensed milk and swirl to emulsify.\n3. Pack glass with 160g clear cube ice.\n4. Slowly pour 140ml cold barista milk down the side for clean crema marbling.\n5. Present with strawless sip lid and tasting card.',
       photo_b64: null,
@@ -302,8 +506,35 @@ export function createSeedDatabase(crypto: ICryptoService): CalleDatabase {
       id: 'REC-2',
       name: 'Sea Salt Cold Brew',
       category: 'SLOW-STEEP RESERVE',
+      yield_note: '16 oz Highball',
+      prep_time: '2 mins (18h steep)',
+      serving_note: 'Serve immediately while salted microfoam stays buoyant — invite guests to sip through the foam without stirring.',
       ingredients: '• 180ml 18-hour Single-Origin Cold Brew\n• 15ml Muscovado Simple Syrup\n• 45ml Heavy Cream + Milk Foam\n• 1.2g Flaked Sea Salt\n• 140g Crystal Ice',
       instructions: '1. Stir muscovado syrup into chilled cold brew concentrate.\n2. Fill highball glass with ice and pour sweetened brew to 1.5cm below rim.\n3. Whip cream, milk, and flaked sea salt for 12s to velvety microfoam.\n4. Float salted cream gently over the back of a bar spoon.\n5. Serve immediately — advise guests to sip without mixing first.',
+      photo_b64: null,
+      created_at: today
+    },
+    {
+      id: 'REC-3',
+      name: 'Almond Butter Croissant',
+      category: 'ARTISAN PASTRY',
+      yield_note: '12 pcs (1 Full Tray)',
+      prep_time: '22 mins bake',
+      serving_note: 'Cool on perforated rack for 15 minutes before boxing for branch dispatch so toasted almond crust stays crisp.',
+      ingredients: '• 12 pcs Laminated Butter Croissant Shells (Calle Pastry)\n• 180g Toasted Almond Frangipane Cream\n• 60ml Dark Rum Vanilla Soaking Syrup\n• 90g Sliced Blanched Almonds\n• 20g Snow Icing Sugar (dusting)',
+      instructions: '1. Slice baked plain butter croissants horizontally and brush interior lightly with vanilla soaking syrup.\n2. Pipe 15g almond frangipane evenly inside each croissant and close gently.\n3. Spread a thin ribbon of frangipane along the top ridge and press sliced almonds firmly.\n4. Bake at 175°C convection for 14–16 minutes until deep golden amber.\n5. Cool 15 minutes on wire rack, dust lightly with snow icing sugar, and log count by flavor before dispatch.',
+      photo_b64: null,
+      created_at: today
+    },
+    {
+      id: 'REC-4',
+      name: 'Uji Matcha Oat Cream Latte',
+      category: 'SEASONAL & NON-COFFEE',
+      yield_note: '16 oz Iced Glass',
+      prep_time: '3 mins',
+      serving_note: 'Ensure zero matcha clumps before pouring so vibrant emerald gradient floats cleanly atop chilled oat milk.',
+      ingredients: '• 4g Ceremonial Uji Matcha (sifted)\n• 40ml Filtered Water (78°C)\n• 15ml Pure Cane Syrup\n• 150ml Barista Oat Milk (chilled)\n• 150g Crystal Ice',
+      instructions: '1. Sift 4g Uji matcha into chawan bowl and whisk briskly in W-motion with 40ml 78°C water until micro-froth forms.\n2. Pour 15ml cane syrup and 150ml chilled oat milk over crystal ice in serving glass.\n3. Gently pour whisked matcha over ice cubes to create a distinct two-tone emerald layer.\n4. Wipe rim clean and serve chilled immediately.',
       photo_b64: null,
       created_at: today
     }

@@ -36,10 +36,12 @@ import { DisciplinarySweeper } from '../src/domain/attendance/DisciplinarySweepe
 import {
   buildCalendarMonthGrid,
   buildDailyBranchFloorStatus,
+  buildKioskPriorityBoard,
   evaluateEarlyTimeOut,
   evaluateTimeInCutoff,
   expandLeaveDatesInMonth,
-  filterKioskOperationalRows
+  filterKioskOperationalRows,
+  prevIsoDate
 } from '../src/domain/attendance/DailyFloorStatusHelper';
 import {
   BRANCH_QR_GRACE_MS,
@@ -78,6 +80,7 @@ import { generateUuid, nowManilaHHMM, parseDeviceInfo, todayManilaIso } from '..
 import {
   buildDailyPunchPlan,
   buildEarlyOutFullPayApprovalRecord,
+  findActiveOrTodayShiftLog,
   buildShiftInvalidateApprovalRecord,
   checkStorePunchGeofence,
   EARLY_OUT_APPROVED_NOTE,
@@ -91,10 +94,45 @@ import {
   punchRequiresPhoto,
   resolvePunchPhotoUrl
 } from '../src/domain/attendance/ShiftLogHelper';
+import {
+  aggregateProcessedPayrollByBranch,
+  aggregateProcessedPayrollByRole,
+  buildPayrollCutoffPayload,
+  buildProcessedPayrollCsv,
+  buildTimesheetFromUnprocessedRow,
+  classifyUnprocessedShiftLogs,
+  getActiveCutoffWindow,
+  getCutoffDatePresetRange,
+  parsePayrollCutoffPayload
+} from '../src/domain/payroll/FinancePayrollHelper';
+import {
+  applyPtoDeduction,
+  calculateLeaveDurationDays,
+  calculateLeavePtoDeduction,
+  computeTenurePtoProfile,
+  previewLeavePtoImpact,
+  resolveAnnualPtoEntitlement
+} from '../src/domain/hr/TenurePtoEngine';
+import {
+  buildThirteenthMonthCsv,
+  computeThirteenthMonthReport,
+  extractBasicPayFromTimesheet
+} from '../src/domain/payroll/ThirteenthMonthEngine';
+import {
+  buildSupplyItemKey,
+  calculateOrderDiscrepancies,
+  canAccessSupplyChain,
+  canConfirmBranchReceipt,
+  canDispatchSupply,
+  computeBranchSupplyAnalytics,
+  computePastryPieces,
+  evaluateProposedLineItem,
+  normalizeSupplyItems
+} from '../src/domain/logistics/SupplyChainEngine';
 import { BrowserGeolocationService } from '../src/core/adapters/BrowserAdapters';
 import { canAuthorizeKioskOverride } from '../src/components/KioskManagerOverrideModal';
 import { buildTestStaffRows, isTestStaffId } from '../src/domain/scheduling/TestRosterSeed';
-import type { BranchShiftTemplate, Holiday, ShiftLog } from '../src/types/database.types';
+import type { BranchShiftTemplate, Holiday, ShiftLog, SupplyRequest, Timesheet } from '../src/types/database.types';
 
 const ncr = { name: 'Calle Taft', region_code: 'NCR' as const, base_rate: 80.63, out_of_region_per_diem: 350 };
 const tagaytay = { name: 'Calle Tagaytay', region_code: 'IVA_CAVITE' as const, base_rate: 65, out_of_region_per_diem: 350 };
@@ -1743,34 +1781,40 @@ describe('Early Shift Logout Prompt, 2-Signature Finance/HR Full-Pay Waiver & GP
   });
 });
 
-describe('Hybrid QR Attendance Engine (20-min Rotating Branch QR & Employee Identity QR)', () => {
-  it('validates 20-minute rotating Branch QR in current slot, 2-minute grace window, and rejects expired or tampered codes', () => {
+describe('Hybrid QR Attendance Engine (60-sec Rotating Branch QR & Employee Identity QR)', () => {
+  it('validates 60-second rotating Branch QR in current slot, 15-second grace window, and rejects expired or tampered codes', () => {
+    expect(BRANCH_QR_WINDOW_MS).toBe(60_000);
+    expect(BRANCH_QR_GRACE_MS).toBe(15_000);
     const baseWindowStart = 1000 * BRANCH_QR_WINDOW_MS;
-    const payload = buildBranchQrPayload('Calle Taft', baseWindowStart + 60_000);
+    const payload = buildBranchQrPayload('Calle Taft', baseWindowStart + 5_000);
 
-    // Valid within same 20-min slot
-    const okCurrent = verifyBranchQrPayload(payload, { nowMs: baseWindowStart + 10 * 60_000 });
+    // Valid within same 60-sec slot
+    const okCurrent = verifyBranchQrPayload(payload, { nowMs: baseWindowStart + 30_000 });
     expect(okCurrent.valid).toBe(true);
     expect(okCurrent.code).toBe('OK');
     expect(okCurrent.branch).toBe('Calle Taft');
 
-    // Valid inside 2-min rollover grace period right after next slot starts
-    const okGrace = verifyBranchQrPayload(payload, { nowMs: baseWindowStart + BRANCH_QR_WINDOW_MS + BRANCH_QR_GRACE_MS - 10_000 });
+    // Valid inside 15-sec rollover grace period right after next slot starts
+    const okGrace = verifyBranchQrPayload(payload, {
+      nowMs: baseWindowStart + BRANCH_QR_WINDOW_MS + BRANCH_QR_GRACE_MS - 3_000
+    });
     expect(okGrace.valid).toBe(true);
     expect(okGrace.code).toBe('OK_GRACE');
 
-    // Rejected once past 2-min rollover grace period (expired)
-    const expired = verifyBranchQrPayload(payload, { nowMs: baseWindowStart + BRANCH_QR_WINDOW_MS + BRANCH_QR_GRACE_MS + 10_000 });
+    // Rejected once past 15-sec rollover grace period (expired)
+    const expired = verifyBranchQrPayload(payload, {
+      nowMs: baseWindowStart + BRANCH_QR_WINDOW_MS + BRANCH_QR_GRACE_MS + 3_000
+    });
     expect(expired.valid).toBe(false);
     expect(expired.code).toBe('EXPIRED');
 
     // Rejected if tampered with
     const tampered = payload.replace('Calle%20Taft', 'Calle%20Tagaytay');
-    const badSig = verifyBranchQrPayload(tampered, { nowMs: baseWindowStart + 60_000 });
+    const badSig = verifyBranchQrPayload(tampered, { nowMs: baseWindowStart + 10_000 });
     expect(badSig.valid).toBe(false);
     expect(badSig.code).toBe('BAD_SIGNATURE');
 
-    expect(formatQrCountdown(1185)).toBe('19:45');
+    expect(formatQrCountdown(45)).toBe('00:45');
   });
 
   it('validates signed Employee Identity QR badges and rejects forged IDs', () => {
@@ -1893,6 +1937,981 @@ describe('Pure QR Kiosk Manager Override & Background GPS Warm-Up', () => {
     }
   });
 });
+
+describe('24/7 Kiosk Priority Floor Board & 1-Hour Pre-Shift Window', () => {
+  const mkStaff = (emp_id: string, name: string, role = 'Barista'): Staff => ({
+    emp_id,
+    name,
+    role,
+    secondary_roles: [],
+    branch: 'Calle Taft',
+    pay_type: 'Hourly',
+    rate: 85,
+    allowance: 0,
+    type: 'Regular',
+    availability: {},
+    pto_balance: 5,
+    manager_id: 'CC-001',
+    restriction: 'None',
+    hire_date: '2026-01-01',
+    reference_photo: null,
+    security_question: null,
+    security_answer_hash: null,
+    trusted_devices: [],
+    is_setup_complete: true,
+    is_locked: false,
+    strikes: 0,
+    hustle_badges: 0,
+    account_status: 'Active'
+  });
+
+  it('prioritizes On Duty first, shows No Login Yet only within 60 mins before shift start, carries overnight shifts past midnight, and hides VL/SL', () => {
+    const staff: Staff[] = [
+      mkStaff('E-ON', 'Anna OnDuty'),
+      mkStaff('E-7PM', 'Ben Evening'),
+      mkStaff('E-VL', 'Cara OnLeave'),
+      mkStaff('E-GY', 'Dan Overnight')
+    ];
+
+    const shifts: Shift[] = [
+      {
+        id: 'S-1',
+        date: '2026-07-10',
+        branch: 'Calle Taft',
+        emp_id: 'E-ON',
+        barista: 'Anna OnDuty',
+        role: 'Barista',
+        start_time: '14:00',
+        end_time: '23:00',
+        is_standby: false
+      },
+      {
+        id: 'S-2',
+        date: '2026-07-10',
+        branch: 'Calle Taft',
+        emp_id: 'E-7PM',
+        barista: 'Ben Evening',
+        role: 'Barista',
+        start_time: '19:00',
+        end_time: '04:00',
+        is_standby: false
+      }
+    ];
+
+    const leaves: LeaveRequest[] = [
+      {
+        id: 'L-1',
+        emp_id: 'E-VL',
+        type: 'Vacation',
+        start_date: '2026-07-10',
+        end_date: '2026-07-10',
+        duration: 'Full',
+        reason: 'Personal',
+        status: 'Approved',
+        hr_note: null,
+        is_paid: true,
+        med_cert_url: null,
+        created_at: '2026-07-01'
+      }
+    ];
+
+    const logs = [
+      {
+        id: 'LOG-1',
+        emp_id: 'E-ON',
+        employee_name: 'Anna OnDuty',
+        branch: 'Calle Taft',
+        punched_in_branch: 'Calle Taft',
+        punched_out_branch: null,
+        date: '2026-07-10',
+        time_in: '13:55',
+        break_start: null,
+        break_end: null,
+        time_out: null,
+        time_in_photo: null,
+        time_out_photo: null,
+        gps_data: 'Kiosk',
+        early_out_reason: null,
+        hr_note: 'Valid',
+        is_invalidated: false
+      },
+      // Active overnight shift started yesterday 2026-07-09 at 22:00, still open past midnight
+      {
+        id: 'LOG-GY',
+        emp_id: 'E-GY',
+        employee_name: 'Dan Overnight',
+        branch: 'Calle Taft',
+        punched_in_branch: 'Calle Taft',
+        punched_out_branch: null,
+        date: '2026-07-09',
+        time_in: '22:00',
+        break_start: null,
+        break_end: null,
+        time_out: null,
+        time_in_photo: null,
+        time_out_photo: null,
+        gps_data: 'Kiosk',
+        early_out_reason: null,
+        hr_note: 'Valid',
+        is_invalidated: false
+      }
+    ];
+
+    // At 17:59 (61 mins before 19:00 shift), Ben Evening must NOT appear as No Login Yet
+    const at559 = buildKioskPriorityBoard({
+      branchFilter: 'Calle Taft',
+      date: '2026-07-10',
+      todayIso: '2026-07-10',
+      nowHHMM: '17:59',
+      staff,
+      shifts,
+      shiftLogs: logs,
+      leaves
+    });
+    expect(at559.some((r) => r.emp_id === 'E-7PM')).toBe(false);
+    expect(at559.some((r) => r.emp_id === 'E-VL')).toBe(false); // Private VL strictly hidden
+    // Both Anna OnDuty and Dan Overnight (yesterday's open shift) appear at the very top as ON_DUTY
+    expect(at559.slice(0, 2).every((r) => r.kiosk_status === 'ON_DUTY')).toBe(true);
+    expect(at559.find((r) => r.emp_id === 'E-GY')?.is_overnight_carryover).toBe(true);
+
+    // At 18:00 (exactly 60 mins before 19:00 shift), Ben Evening appears as NO_LOGIN_YET below ON_DUTY
+    const at600 = buildKioskPriorityBoard({
+      branchFilter: 'Calle Taft',
+      date: '2026-07-10',
+      todayIso: '2026-07-10',
+      nowHHMM: '18:00',
+      staff,
+      shifts,
+      shiftLogs: logs,
+      leaves
+    });
+    const benRow = at600.find((r) => r.emp_id === 'E-7PM');
+    expect(benRow?.kiosk_status).toBe('NO_LOGIN_YET');
+    expect(at600[0].kiosk_status).toBe('ON_DUTY');
+
+    // Once Ben clocks in at 18:50, he flips straight into ON_DUTY
+    const at650 = buildKioskPriorityBoard({
+      branchFilter: 'Calle Taft',
+      date: '2026-07-10',
+      todayIso: '2026-07-10',
+      nowHHMM: '18:50',
+      staff,
+      shifts,
+      shiftLogs: [
+        ...logs,
+        {
+          id: 'LOG-2',
+          emp_id: 'E-7PM',
+          employee_name: 'Ben Evening',
+          branch: 'Calle Taft',
+          punched_in_branch: 'Calle Taft',
+          punched_out_branch: null,
+          date: '2026-07-10',
+          time_in: '18:50',
+          break_start: null,
+          break_end: null,
+          time_out: null,
+          time_in_photo: null,
+          time_out_photo: null,
+          gps_data: 'Kiosk',
+          early_out_reason: null,
+          hr_note: 'Valid',
+          is_invalidated: false
+        }
+      ],
+      leaves
+    });
+    expect(at650.find((r) => r.emp_id === 'E-7PM')?.kiosk_status).toBe('ON_DUTY');
+
+    // prevIsoDate & findActiveOrTodayShiftLog keep Dan's open overnight shift punchable past midnight
+    expect(prevIsoDate('2026-07-10')).toBe('2026-07-09');
+    const overnightActive = findActiveOrTodayShiftLog(logs, 'E-GY', '2026-07-10');
+    expect(overnightActive?.id).toBe('LOG-GY');
+  });
+});
+
+describe('Two-Part Finance Hub (Unprocessed Logins & Processed Payroll by Branch/Role)', () => {
+  const locations: Location[] = [
+    {
+      id: 1,
+      name: 'Calle Taft',
+      location_type: '24_7',
+      open_time: '00:00',
+      close_time: '23:59',
+      is_24_hours: true,
+      region_code: 'NCR',
+      cluster_zone: 'Manila',
+      base_rate: 80.63,
+      out_of_region_per_diem: 200,
+      reg_min_staff: 4,
+      reg_max_staff: 8,
+      peak_min_staff: 6,
+      peak_max_staff: 10,
+      peak_days: ['Friday', 'Saturday'],
+      allowed_wifi_ips: ['203.177.12.45'],
+      status: 'Active'
+    },
+    {
+      id: 2,
+      name: 'Calle Cavite',
+      location_type: 'Store',
+      open_time: '07:00',
+      close_time: '22:00',
+      is_24_hours: false,
+      region_code: 'IVA_CAVITE',
+      cluster_zone: 'South',
+      base_rate: 65,
+      out_of_region_per_diem: 200,
+      reg_min_staff: 3,
+      reg_max_staff: 6,
+      peak_min_staff: 4,
+      peak_max_staff: 8,
+      peak_days: ['Saturday', 'Sunday'],
+      allowed_wifi_ips: [],
+      status: 'Active'
+    }
+  ];
+
+  const staff: Staff[] = [
+    {
+      emp_id: 'E1',
+      name: 'Alice Barista',
+      role: 'Barista',
+      secondary_roles: [],
+      branch: 'Calle Taft',
+      pay_type: 'Hourly',
+      rate: 85,
+      allowance: 0,
+      type: 'Regular',
+      availability: {},
+      pto_balance: 5,
+      manager_id: 'CC-001',
+      restriction: 'None',
+      hire_date: '2026-01-01',
+      reference_photo: null,
+      security_question: null,
+      security_answer_hash: null,
+      trusted_devices: [],
+      is_setup_complete: true,
+      is_locked: false,
+      strikes: 0,
+      hustle_badges: 0,
+      account_status: 'Active'
+    },
+    {
+      emp_id: 'E2',
+      name: 'Bob Kitchen',
+      role: 'Kitchen',
+      secondary_roles: [],
+      branch: 'Calle Cavite',
+      pay_type: 'Hourly',
+      rate: 70,
+      allowance: 0,
+      type: 'Regular',
+      availability: {},
+      pto_balance: 5,
+      manager_id: 'CC-001',
+      restriction: 'None',
+      hire_date: '2026-01-01',
+      reference_photo: null,
+      security_question: null,
+      security_answer_hash: null,
+      trusted_devices: [],
+      is_setup_complete: true,
+      is_locked: false,
+      strikes: 0,
+      hustle_badges: 0,
+      account_status: 'Active'
+    }
+  ];
+
+  it('classifies unprocessed logins, materializes cutoff Timesheets, aggregates Processed Payroll by Branch & Role, and escapes CSV formulas', () => {
+    const shiftLogs = [
+      // Completed ready login (not yet in timesheets)
+      {
+        id: 'LOG-READY',
+        emp_id: 'E1',
+        employee_name: 'Alice Barista',
+        branch: 'Calle Taft',
+        punched_in_branch: 'Calle Taft',
+        punched_out_branch: 'Calle Taft',
+        date: '2026-07-05',
+        time_in: '08:00',
+        break_start: '12:00',
+        break_end: '13:00',
+        time_out: '17:00',
+        time_in_photo: null,
+        time_out_photo: null,
+        gps_data: 'OK',
+        early_out_reason: null,
+        hr_note: 'Valid',
+        is_invalidated: false
+      },
+      // Missing Time Out
+      {
+        id: 'LOG-OPEN',
+        emp_id: 'E2',
+        employee_name: 'Bob Kitchen',
+        branch: 'Calle Cavite',
+        punched_in_branch: 'Calle Cavite',
+        punched_out_branch: null,
+        date: '2026-07-06',
+        time_in: '07:00',
+        break_start: null,
+        break_end: null,
+        time_out: null,
+        time_in_photo: null,
+        time_out_photo: null,
+        gps_data: 'OK',
+        early_out_reason: null,
+        hr_note: 'Valid',
+        is_invalidated: false
+      },
+      // Already paid login (should NOT appear in unprocessed)
+      {
+        id: 'LOG-PAID',
+        emp_id: 'E1',
+        employee_name: 'Alice Barista',
+        branch: 'Calle Taft',
+        punched_in_branch: 'Calle Taft',
+        punched_out_branch: 'Calle Taft',
+        date: '2026-07-01',
+        time_in: '08:00',
+        break_start: '12:00',
+        break_end: '13:00',
+        time_out: '17:00',
+        time_in_photo: null,
+        time_out_photo: null,
+        gps_data: 'OK',
+        early_out_reason: null,
+        hr_note: 'Valid',
+        is_invalidated: false
+      },
+      // HR-Invalidated shift
+      {
+        id: 'LOG-INV',
+        emp_id: 'E2',
+        employee_name: 'Bob Kitchen',
+        branch: 'Calle Cavite',
+        punched_in_branch: 'Calle Cavite',
+        punched_out_branch: 'Calle Cavite',
+        date: '2026-07-04',
+        time_in: '08:00',
+        break_start: null,
+        break_end: null,
+        time_out: '17:00',
+        time_in_photo: null,
+        time_out_photo: null,
+        gps_data: 'OK',
+        early_out_reason: null,
+        hr_note: 'INVALIDATED: Mismatch',
+        is_invalidated: true
+      }
+    ];
+
+    const existingPaidTs = [
+      {
+        id: '00000000-0000-4000-8000-000000000001',
+        emp_id: 'E1',
+        employee_name: '=Alice Barista',
+        role: 'Barista',
+        worked_branch: 'Calle Taft',
+        date: '2026-07-01',
+        time_in: '08:00',
+        time_out: '17:00',
+        reg_hrs: 8,
+        ot_hrs: 0,
+        base_rate: 85,
+        allowance: 0,
+        deployment_allowance: 0,
+        nd_pay: 0,
+        late_deduct: 0,
+        undertime_deduct: 0,
+        gross_pay: 680,
+        sss_deduct: 30.6,
+        phic_deduct: 17,
+        hdmf_deduct: 5,
+        net_pay: 627.4,
+        note: 'Regular Shift',
+        early_out_reason: null,
+        ot_approved: false,
+        is_paid: true
+      }
+    ];
+
+    const unprocessed = classifyUnprocessedShiftLogs({
+      shiftLogs,
+      timesheets: existingPaidTs,
+      staff,
+      locations,
+      shifts: [],
+      leaves: [],
+      holidays: [],
+      decryptName: (n) => n
+    });
+
+    // LOG-PAID is excluded because it already has a paid Timesheet
+    expect(unprocessed.map((r) => r.log.id).sort()).toEqual(['LOG-INV', 'LOG-OPEN', 'LOG-READY']);
+    const readyRow = unprocessed.find((r) => r.log.id === 'LOG-READY')!;
+    expect(readyRow.readiness).toBe('READY');
+    expect(readyRow.canCutoff).toBe(true);
+    expect(readyRow.estimatedNetPay).toBeCloseTo(627.4, 1);
+
+    expect(unprocessed.find((r) => r.log.id === 'LOG-OPEN')?.readiness).toBe('MISSING_TIME_OUT');
+    expect(unprocessed.find((r) => r.log.id === 'LOG-INV')?.readiness).toBe('INVALIDATED');
+    expect(unprocessed.find((r) => r.log.id === 'LOG-INV')?.canCutoff).toBe(false);
+
+    // Converting readyRow produces a valid paid Timesheet with UUID
+    const materialized = buildTimesheetFromUnprocessedRow(readyRow);
+    expect(materialized).not.toBeNull();
+    expect(materialized?.is_paid).toBe(true);
+    expect(materialized?.worked_branch).toBe('Calle Taft');
+    expect(materialized?.role).toBe('Barista');
+    expect(materialized?.id).toMatch(/^[0-9a-f-]{36}$/i);
+
+    // Aggregate Processed Payroll by Branch & by Role
+    const paidList = [...existingPaidTs, materialized!];
+    const byBranch = aggregateProcessedPayrollByBranch(paidList);
+    expect(byBranch).toHaveLength(1);
+    expect(byBranch[0].key).toBe('Calle Taft');
+    expect(byBranch[0].shiftCount).toBe(2);
+    expect(byBranch[0].headcount).toBe(1);
+    expect(byBranch[0].netPay).toBeCloseTo(1254.8, 1);
+
+    const byRole = aggregateProcessedPayrollByRole(paidList);
+    expect(byRole).toHaveLength(1);
+    expect(byRole[0].key).toBe('Barista');
+    expect(byRole[0].netPay).toBeCloseTo(1254.8, 1);
+
+    // Cutoff date presets (every 8th & 23rd) & active cutoff window resolver
+    expect(getCutoffDatePresetRange('FIRST_HALF', '2026-07-12')).toEqual({
+      start: '2026-06-24',
+      end: '2026-07-08'
+    });
+    expect(getCutoffDatePresetRange('SECOND_HALF', '2026-07-12')).toEqual({
+      start: '2026-07-09',
+      end: '2026-07-23'
+    });
+    expect(getActiveCutoffWindow('2026-07-05')).toEqual({
+      preset: 'FIRST_HALF',
+      label: 'Cutoff 1 (24th–8th)',
+      start: '2026-06-24',
+      end: '2026-07-08',
+      cutoffDate: '2026-07-08'
+    });
+    expect(getActiveCutoffWindow('2026-07-15')).toEqual({
+      preset: 'SECOND_HALF',
+      label: 'Cutoff 2 (9th–23rd)',
+      start: '2026-07-09',
+      end: '2026-07-23',
+      cutoffDate: '2026-07-23'
+    });
+    expect(getActiveCutoffWindow('2026-12-26')).toEqual({
+      preset: 'FIRST_HALF',
+      label: 'Cutoff 1 (24th–8th)',
+      start: '2026-12-24',
+      end: '2027-01-08',
+      cutoffDate: '2027-01-08'
+    });
+
+    const batch = buildPayrollCutoffPayload({
+      readyLogIds: ['LOG-READY'],
+      unpaidTimesheetIds: [],
+      branchFilter: 'Calle Taft',
+      roleFilter: 'Barista',
+      dateStart: '2026-06-24',
+      dateEnd: '2026-07-08',
+      estimatedNetPay: 627.4
+    });
+    const parsedBatch = parsePayrollCutoffPayload(batch as unknown as Record<string, unknown>);
+    expect(parsedBatch?.branch_filter).toBe('Calle Taft');
+    expect(parsedBatch?.ready_log_ids).toEqual(['LOG-READY']);
+
+    // Formula-injection safety on CSV export
+    const csv = buildProcessedPayrollCsv(existingPaidTs, (n) => n);
+    expect(csv).toContain("'=Alice Barista");
+  });
+});
+
+describe('TenurePtoEngine (DOLE SIL Tenure Tiers, Half-Day Leave & Atomic PTO Deduction)', () => {
+  const makeStaff = (empId: string, hireDate: string | null, ptoBalance: number): Staff => ({
+    emp_id: empId,
+    name: `Staff ${empId}`,
+    role: 'Barista',
+    secondary_roles: [],
+    branch: 'Calle Taft',
+    pay_type: 'Hourly',
+    rate: 80.63,
+    allowance: 0,
+    type: 'Regular',
+    availability: {},
+    pto_balance: ptoBalance,
+    manager_id: null,
+    restriction: 'None',
+    hire_date: hireDate,
+    reference_photo: null,
+    security_question: null,
+    trusted_devices: [],
+    is_setup_complete: true,
+    is_locked: false,
+    strikes: 0,
+    hustle_badges: 0,
+    account_status: 'Active'
+  });
+
+  it('resolves Philippine DOLE Art. 95 SIL and Calle Cafe loyalty entitlement tiers', () => {
+    expect(resolveAnnualPtoEntitlement(0)).toEqual({ days: 0, tierLabel: 'Accruing (< 1 yr)' });
+    expect(resolveAnnualPtoEntitlement(1)).toEqual({ days: 5, tierLabel: 'DOLE SIL (5d/yr)' });
+    expect(resolveAnnualPtoEntitlement(2)).toEqual({ days: 5, tierLabel: 'DOLE SIL (5d/yr)' });
+    expect(resolveAnnualPtoEntitlement(3)).toEqual({ days: 7, tierLabel: 'Tenure 3+ yrs (7d/yr)' });
+    expect(resolveAnnualPtoEntitlement(5)).toEqual({ days: 10, tierLabel: 'Senior 5+ yrs (10d/yr)' });
+  });
+
+  it('calculates inclusive multi-day, half-day, unpaid, and Schedule Request deductions accurately', () => {
+    expect(calculateLeaveDurationDays('2026-07-10', '2026-07-10', 'Full')).toBe(1);
+    expect(calculateLeaveDurationDays('2026-07-10', '2026-07-12', 'Full')).toBe(3);
+    expect(calculateLeaveDurationDays('2026-07-10', '2026-07-10', 'Half')).toBe(0.5);
+    expect(calculateLeaveDurationDays('2026-07-10', '2026-07-11', 'Half')).toBe(1);
+    expect(calculateLeaveDurationDays('2026-07-12', '2026-07-10', 'Full')).toBe(0);
+
+    expect(
+      calculateLeavePtoDeduction({
+        type: 'Vacation',
+        is_paid: true,
+        start_date: '2026-07-10',
+        end_date: '2026-07-11',
+        duration: 'Full'
+      })
+    ).toBe(2);
+    expect(
+      calculateLeavePtoDeduction({
+        type: 'Sick',
+        is_paid: false,
+        start_date: '2026-07-10',
+        end_date: '2026-07-11',
+        duration: 'Full'
+      })
+    ).toBe(0);
+    expect(
+      calculateLeavePtoDeduction({
+        type: 'Schedule Request',
+        is_paid: true,
+        start_date: '2026-07-10',
+        end_date: '2026-07-10',
+        duration: 'Full'
+      })
+    ).toBe(0);
+  });
+
+  it('detects PTO overdrafts cleanly and clamps atomic deductions at zero', () => {
+    const impactOk = previewLeavePtoImpact(3.5, {
+      type: 'Vacation',
+      is_paid: true,
+      start_date: '2026-07-10',
+      end_date: '2026-07-10',
+      duration: 'Half'
+    });
+    expect(impactOk.deductDays).toBe(0.5);
+    expect(impactOk.projectedBalance).toBe(3);
+    expect(impactOk.wouldOverdraft).toBe(false);
+    expect(impactOk.shortfallDays).toBe(0);
+
+    const impactOverdraft = previewLeavePtoImpact(1, {
+      type: 'Vacation',
+      is_paid: true,
+      start_date: '2026-07-10',
+      end_date: '2026-07-12',
+      duration: 'Full'
+    });
+    expect(impactOverdraft.deductDays).toBe(3);
+    expect(impactOverdraft.wouldOverdraft).toBe(true);
+    expect(impactOverdraft.shortfallDays).toBe(2);
+    expect(impactOverdraft.projectedBalance).toBe(0);
+
+    expect(applyPtoDeduction(5, 1.5)).toBe(3.5);
+    expect(applyPtoDeduction(1, 3)).toBe(0);
+  });
+
+  it('computes tenure, SIL unlock countdown, YTD approved usage, and pending requests', () => {
+    const probationary = makeStaff('CC-NEW', '2026-02-15', 0);
+    const veteran = makeStaff('CC-VET', '2022-05-01', 5.5);
+
+    const leaves: LeaveRequest[] = [
+      {
+        id: 'L1',
+        emp_id: 'CC-VET',
+        type: 'Vacation',
+        start_date: '2026-03-10',
+        end_date: '2026-03-11',
+        duration: 'Full',
+        is_paid: true,
+        reason: 'Family trip',
+        status: 'Approved',
+        hr_note: null,
+        med_cert_url: null
+      },
+      {
+        id: 'L2',
+        emp_id: 'CC-VET',
+        type: 'Sick',
+        start_date: '2026-07-20',
+        end_date: '2026-07-20',
+        duration: 'Half',
+        is_paid: true,
+        reason: 'Checkup',
+        status: 'Pending',
+        hr_note: null,
+        med_cert_url: null
+      },
+      {
+        id: 'L3',
+        emp_id: 'CC-VET',
+        type: 'Schedule Request',
+        start_date: '2026-07-22',
+        end_date: '2026-07-22',
+        duration: 'Full',
+        is_paid: true,
+        reason: 'Swap shift',
+        status: 'Approved',
+        hr_note: null,
+        med_cert_url: null
+      }
+    ];
+
+    const probProfile = computeTenurePtoProfile(probationary, leaves, '2026-07-15');
+    expect(probProfile.totalMonths).toBe(5);
+    expect(probProfile.isSilEligible).toBe(false);
+    expect(probProfile.monthsUntilSilUnlock).toBe(7);
+    expect(probProfile.silUnlockDate).toBe('2027-02-15');
+    expect(probProfile.annualEntitlementDays).toBe(0);
+
+    const vetProfile = computeTenurePtoProfile(veteran, leaves, '2026-07-15');
+    expect(vetProfile.yearsOfService).toBe(4);
+    expect(vetProfile.monthsRemainder).toBe(2);
+    expect(vetProfile.isSilEligible).toBe(true);
+    expect(vetProfile.annualEntitlementDays).toBe(7);
+    expect(vetProfile.usedPaidLeaveDaysYtd).toBe(2);
+    expect(vetProfile.pendingPaidLeaveDays).toBe(0.5);
+  });
+});
+
+describe('ThirteenthMonthEngine (Philippine DOLE PD 851 Basic-Pay Isolation & Branch/Role Liability)', () => {
+  const staff: Staff[] = [
+    {
+      emp_id: 'E1',
+      name: '=Alice Barista',
+      role: 'Barista',
+      secondary_roles: [],
+      branch: 'Calle Taft',
+      pay_type: 'Hourly',
+      rate: 100,
+      allowance: 50,
+      type: 'Regular',
+      availability: {},
+      pto_balance: 5,
+      manager_id: null,
+      restriction: 'None',
+      hire_date: '2024-01-15',
+      reference_photo: null,
+      security_question: null,
+      trusted_devices: [],
+      is_setup_complete: true,
+      is_locked: false,
+      strikes: 0,
+      hustle_badges: 0,
+      account_status: 'Active'
+    },
+    {
+      emp_id: 'E2',
+      name: 'Ben Kitchen',
+      role: 'Kitchen',
+      secondary_roles: [],
+      branch: 'Calle Cavite',
+      pay_type: 'Hourly',
+      rate: 80,
+      allowance: 0,
+      type: 'Regular',
+      availability: {},
+      pto_balance: 0,
+      manager_id: null,
+      restriction: 'None',
+      hire_date: '2026-12-20',
+      reference_photo: null,
+      security_question: null,
+      trusted_devices: [],
+      is_setup_complete: true,
+      is_locked: false,
+      strikes: 0,
+      hustle_badges: 0,
+      account_status: 'Active'
+    }
+  ];
+
+  const holidayShiftWithExtras: Timesheet = {
+    id: 'TS-1',
+    emp_id: 'E1',
+    employee_name: '=Alice Barista',
+    role: 'Barista',
+    worked_branch: 'Calle Taft',
+    date: '2026-06-12',
+    time_in: '08:00',
+    time_out: '19:00',
+    reg_hrs: 8,
+    ot_hrs: 2,
+    base_rate: 100,
+    allowance: 50,
+    deployment_allowance: 350,
+    nd_pay: 20,
+    late_deduct: 50,
+    undertime_deduct: 0,
+    gross_pay: 2295,
+    sss_deduct: 50,
+    phic_deduct: 25,
+    hdmf_deduct: 10,
+    net_pay: 2210,
+    note: 'Independence Day Regular Holiday',
+    early_out_reason: null,
+    ot_approved: true,
+    is_paid: true
+  };
+
+  const newHireShift: Timesheet = {
+    id: 'TS-2',
+    emp_id: 'E2',
+    employee_name: 'Ben Kitchen',
+    role: 'Kitchen',
+    worked_branch: 'Calle Cavite',
+    date: '2026-12-21',
+    time_in: '08:00',
+    time_out: '17:00',
+    reg_hrs: 8,
+    ot_hrs: 0,
+    base_rate: 80,
+    allowance: 0,
+    deployment_allowance: 0,
+    nd_pay: 0,
+    late_deduct: 0,
+    undertime_deduct: 0,
+    gross_pay: 640,
+    sss_deduct: 0,
+    phic_deduct: 0,
+    hdmf_deduct: 0,
+    net_pay: 640,
+    note: 'Regular Shift',
+    early_out_reason: null,
+    ot_approved: false,
+    is_paid: true
+  };
+
+  it('isolates strict 1.0x basic salary minus late/undertime and excludes OT, ND, holiday premiums, allowances, and per diem', () => {
+    const extracted = extractBasicPayFromTimesheet(holidayShiftWithExtras);
+    expect(extracted.basicPay).toBe(750);
+    expect(extracted.excludedEarnings).toBe(1545);
+  });
+
+  it('enforces >= 1 month PD 851 eligibility, aggregates by Branch & Role, and neutralizes CSV formula injection', () => {
+    const report = computeThirteenthMonthReport({
+      year: 2026,
+      staff,
+      timesheets: [holidayShiftWithExtras, newHireShift],
+      decryptName: (n) => n,
+      referenceDateIso: '2026-12-31'
+    });
+
+    const alice = report.rows.find((r) => r.empId === 'E1')!;
+    const ben = report.rows.find((r) => r.empId === 'E2')!;
+
+    expect(alice.isEligible).toBe(true);
+    expect(alice.totalBasicPayYtd).toBe(750);
+    expect(alice.excludedEarningsYtd).toBe(1545);
+    expect(alice.accruedThirteenthMonth).toBe(62.5);
+
+    expect(ben.isEligible).toBe(false);
+    expect(ben.serviceDaysInYear).toBe(12);
+    expect(ben.accruedThirteenthMonth).toBe(0);
+
+    expect(report.totals.eligibleCount).toBe(1);
+    expect(report.totals.totalAccruedLiability).toBe(62.5);
+    expect(report.byBranch.find((b) => b.key === 'Calle Taft')?.accruedLiability).toBe(62.5);
+    expect(report.byRole.find((r) => r.key === 'Barista')?.accruedLiability).toBe(62.5);
+
+    const csv = buildThirteenthMonthCsv(report);
+    expect(csv).toContain("'=Alice Barista");
+    expect(csv).toContain('62.50');
+  });
+});
+
+describe('SupplyChainEngine (Calle Pastry Dispatch, Flavored Pastries, Early Carryover & 2x Capacity Analytics)', () => {
+  it('enforces Calle Pastry branch / Pastry role dispatch permissions and branch Manager receiving rights', () => {
+    const pastryBranchKitchen = { role: 'Kitchen', branch: 'Calle Pastry', secondary_roles: [] };
+    const pastryRoleElsewhere = { role: 'Pastry', branch: 'Calle Taft', secondary_roles: [] };
+    const taftManager = { role: 'Manager', branch: 'Calle Taft', secondary_roles: [] };
+    const taftBarista = { role: 'Barista', branch: 'Calle Taft', secondary_roles: [] };
+
+    expect(canAccessSupplyChain(pastryBranchKitchen)).toBe(true);
+    expect(canDispatchSupply(pastryBranchKitchen)).toBe(true);
+    expect(canDispatchSupply(pastryRoleElsewhere)).toBe(true);
+    expect(canDispatchSupply(taftManager)).toBe(false);
+    expect(canAccessSupplyChain(taftManager)).toBe(true);
+    expect(canAccessSupplyChain(taftBarista)).toBe(false);
+
+    expect(canConfirmBranchReceipt(taftManager, 'Calle Taft')).toBe(true);
+    expect(canConfirmBranchReceipt(taftManager, 'Calle Tagaytay')).toBe(false);
+  });
+
+  it('normalizes legacy single-item orders, converts pastry trays to pieces, and computes per-flavor receiving discrepancies', () => {
+    expect(computePastryPieces(3, 12)).toBe(36);
+
+    const legacyReq: SupplyRequest = {
+      id: 'SUP-LEGACY',
+      item: 'Fresh Barista Milk',
+      qty: 12,
+      unit: 'L',
+      reason: 'Restock',
+      requested_by: 'Marco',
+      branch: 'Calle Taft',
+      req_type: 'Dairy',
+      status: 'Verified',
+      assigned_driver: 'Carlo',
+      verified_qty: 10,
+      verification_note: null,
+      verified_by: 'Marco',
+      created_at: '2026-07-01'
+    };
+    const normalized = normalizeSupplyItems(legacyReq);
+    expect(normalized).toHaveLength(1);
+    expect(normalized[0].requested_qty).toBe(12);
+    expect(normalized[0].received_qty).toBe(10);
+
+    const disc = calculateOrderDiscrepancies([
+      { id: '1', name: 'Croissant', flavor: 'Almond', category: 'Pastry', unit: 'pcs', requested_qty: 15, received_qty: 14 },
+      { id: '2', name: 'Fresh Barista Milk', flavor: null, category: 'Dairy', unit: 'L', requested_qty: 12, received_qty: 12 }
+    ]);
+    expect(disc.isExactMatch).toBe(false);
+    expect(disc.hasShortage).toBe(true);
+    expect(disc.lineVariances[0].diff).toBe(-1);
+    expect(disc.lineVariances[1].diff).toBe(0);
+  });
+
+  it('learns daily usage rate, computes 1-day-left alerts, carries over early restocks, and supports active-order suppression & ignore', () => {
+    const mkVerified = (id: string, date: string, qty: number): SupplyRequest => ({
+      id,
+      item: 'Fresh Barista Milk',
+      qty,
+      unit: 'L',
+      reason: 'Dairy restock',
+      requested_by: 'Marco',
+      branch: 'Calle Taft',
+      req_type: 'Dairy',
+      status: 'Verified',
+      assigned_driver: 'Carlo',
+      verified_qty: qty,
+      verification_note: null,
+      verified_by: 'Marco',
+      verified_at: date,
+      items: [{ id: `${id}-1`, name: 'Fresh Barista Milk', flavor: null, category: 'Dairy', unit: 'L', requested_qty: qty, received_qty: qty }],
+      created_at: date
+    });
+
+    // Delivered 12 L on Jul 01 and 12 L on Jul 05 (4 days later => learned rate = 3 L/day => lasts 4 days)
+    const baseHistory = [mkVerified('S1', '2026-07-01', 12), mkVerified('S2', '2026-07-05', 12)];
+    const rowsDay3 = computeBranchSupplyAnalytics({
+      requests: baseHistory,
+      referenceDateIso: '2026-07-08' // 3 days elapsed -> 1 day left!
+    });
+    expect(rowsDay3).toHaveLength(1);
+    expect(rowsDay3[0].learnedDailyRate).toBe(3);
+    expect(rowsDay3[0].estimatedDaysRemaining).toBe(1);
+    expect(rowsDay3[0].status).toBe('CRITICAL');
+
+    // Early restock on Jul 08 (1 day early with ~1 day carryover -> total runway becomes ~5 days)
+    const earlyHistory = [...baseHistory, mkVerified('S3', '2026-07-08', 12)];
+    const rowsEarly = computeBranchSupplyAnalytics({
+      requests: earlyHistory,
+      referenceDateIso: '2026-07-08'
+    });
+    expect(rowsEarly[0].isEarlyRestock).toBe(true);
+    expect(rowsEarly[0].carryoverDays).toBeGreaterThan(0);
+    expect(rowsEarly[0].totalRunwayDays).toBeGreaterThan(rowsEarly[0].batchUsageDays);
+
+    // Ignore/Dismiss silences alert strictly for that delivery ID
+    const milkKey = buildSupplyItemKey('Calle Taft', 'Fresh Barista Milk', null);
+    const ignored = computeBranchSupplyAnalytics({
+      requests: baseHistory,
+      prefs: { [milkKey]: { dismissedForDeliveryId: 'S2' } },
+      referenceDateIso: '2026-07-08'
+    });
+    expect(ignored[0].status).toBe('IGNORED');
+
+    // Active Pending/In Transit order automatically suppresses CRITICAL alert -> RESTORING
+    const withPending: SupplyRequest[] = [
+      ...baseHistory,
+      {
+        ...mkVerified('S-PEND', '2026-07-08', 12),
+        status: 'Pending',
+        verified_qty: null,
+        verified_at: null
+      }
+    ];
+    const suppressed = computeBranchSupplyAnalytics({
+      requests: withPending,
+      referenceDateIso: '2026-07-08'
+    });
+    expect(suppressed[0].status).toBe('RESTORING');
+  });
+
+  it('flags 2x over-capacity surges and perishable pastry spoilage risk without skewing the median baseline', () => {
+    const mkCroissant = (id: string, date: string, qty: number, surgeReason?: string): SupplyRequest => ({
+      id,
+      item: 'Croissant · Almond',
+      qty,
+      unit: 'pcs',
+      reason: 'Bake allocation',
+      surge_reason: surgeReason ?? null,
+      requested_by: 'Trisha',
+      branch: 'Calle Tagaytay',
+      req_type: 'Pastry',
+      status: 'Verified',
+      assigned_driver: 'Rodel',
+      verified_qty: qty,
+      verification_note: null,
+      verified_by: 'Trisha',
+      verified_at: date,
+      items: [{ id: `${id}-1`, name: 'Croissant', flavor: 'Almond', category: 'Pastry', unit: 'pcs', requested_qty: qty, received_qty: qty }],
+      created_at: date
+    });
+
+    // Normal orders: 15 pcs every 2 days (7.5 pcs/day), then a 2x surge order of 30 pcs
+    const history = [
+      mkCroissant('P1', '2026-07-01', 15),
+      mkCroissant('P2', '2026-07-03', 15),
+      mkCroissant('P3', '2026-07-05', 30, 'Weekend / Holiday Rush')
+    ];
+
+    const rows = computeBranchSupplyAnalytics({
+      requests: history,
+      referenceDateIso: '2026-07-05'
+    });
+    expect(rows).toHaveLength(1);
+    const almond = rows[0];
+    expect(almond.normalOrderQty).toBe(15); // Median baseline unaffected by 2x spike
+    expect(almond.orderRatio).toBe(2);
+    expect(almond.surgeLevel).toBe('OVER_CAPACITY');
+    expect(almond.hasSpoilageRisk).toBe(true); // 4d usage > 2d pastry freshness limit
+    expect(almond.projectedSurplusQty).toBeGreaterThan(0);
+
+    // Pre-submit evaluation warns immediately when requesting 30 pcs (or exceeding a custom branch cap)
+    const preCheck = evaluateProposedLineItem({
+      branch: 'Calle Tagaytay',
+      item: { name: 'Croissant', flavor: 'Almond', category: 'Pastry', unit: 'pcs', requested_qty: 30 },
+      monitorRows: rows
+    });
+    expect(preCheck.surgeLevel).toBe('OVER_CAPACITY');
+    expect(preCheck.hasSpoilageRisk).toBe(true);
+    expect(preCheck.summaryNote).toContain('Spoilage risk');
+  });
+});
+
 
 
 

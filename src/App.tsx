@@ -13,13 +13,14 @@ import { ApprovalsView } from './features/approvals/ApprovalsView';
 import { RecipesView } from './features/recipes/RecipesView';
 import { ActivityMonitorView } from './features/monitor/ActivityMonitorView';
 import { canManageAndLaunchKiosk } from './config/constants';
+import { canAccessSupplyChain } from './domain/logistics/SupplyChainEngine';
 
 const ALL_NAV: Record<string, NavItem> = {
   portal: { id: 'portal', label: 'Staff Portal', icon: LayoutDashboard },
   manager: { id: 'manager', label: 'Command Center', icon: CalendarClock },
   hr: { id: 'hr', label: 'HR Hub', icon: Users },
   finance: { id: 'finance', label: 'Finance P&L', icon: Banknote },
-  logistics: { id: 'logistics', label: 'Logistics ERP', icon: Truck },
+  logistics: { id: 'logistics', label: 'Supply Chain', icon: Truck },
   approvals: { id: 'approvals', label: 'Approvals', icon: ShieldCheck },
   recipes: { id: 'recipes', label: 'Recipe Book', icon: BookOpen },
   monitor: { id: 'monitor', label: 'Activity Monitor', icon: Activity },
@@ -32,9 +33,9 @@ const PAGE_META: Record<string, { title: string; subtitle: string }> = {
   hr: { title: 'HR Hub', subtitle: 'Encrypted workforce directory, onboarding, strikes & safe space reports.' },
   finance: { title: 'Finance & Payroll Hub', subtitle: 'True cost-center P&L by worked branch, DOLE wage protection & cutoffs.' },
   monitor: { title: 'Activity Monitor', subtitle: 'Separate device login sessions and branch shift punch & break tracking.' },
-  logistics: { title: 'Supply Chain & Maintenance ERP', subtitle: 'Store replenishment requests, deliveries & technician job orders.' },
+  logistics: { title: 'Supply Chain & Calle Pastry Delivery', subtitle: 'Branch replenishment orders, Calle Pastry dispatch tracking & supply runway monitor.' },
   approvals: { title: 'Approvals Workspace', subtitle: 'Role-separated approval lanes for Scheduling, Finance, HR & Management co-signs.' },
-  recipes: { title: 'Recipe Book', subtitle: 'Confidential Calle Cafe beverage standards & watermarked PDF export.' }
+  recipes: { title: 'Recipe Book', subtitle: 'Interactive Calle Cafe standard recipe book & watermarked PDF export.' }
 };
 
 const MainRouter: React.FC = () => {
@@ -48,7 +49,7 @@ const MainRouter: React.FC = () => {
     if (['HR'].includes(user.role)) return [ALL_NAV.portal, ALL_NAV.hr, ALL_NAV.monitor, ALL_NAV.approvals, ALL_NAV.manager, ALL_NAV.recipes, ALL_NAV.kiosk];
     if (['Finance', 'Head Finance'].includes(user.role)) return [ALL_NAV.portal, ALL_NAV.finance, ALL_NAV.monitor, ALL_NAV.manager, ALL_NAV.approvals, ALL_NAV.recipes, ALL_NAV.kiosk];
     if (['Manager', 'Floor Manager', 'Supervisor'].includes(user.role)) return [ALL_NAV.portal, ALL_NAV.manager, ALL_NAV.monitor, ALL_NAV.approvals, ALL_NAV.logistics, ALL_NAV.recipes, ALL_NAV.kiosk];
-    if (['Logistics'].includes(user.role)) return [ALL_NAV.portal, ALL_NAV.logistics, ALL_NAV.recipes];
+    if (canAccessSupplyChain(user)) return [ALL_NAV.portal, ALL_NAV.logistics, ALL_NAV.recipes];
     return [ALL_NAV.portal, ALL_NAV.recipes];
   }, [user]);
 

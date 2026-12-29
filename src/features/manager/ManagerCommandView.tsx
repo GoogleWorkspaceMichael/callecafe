@@ -20,9 +20,11 @@ import {
   Trash2,
   UserCheck,
   UserPlus,
+  Wifi,
   X
 } from 'lucide-react';
 import Swal from 'sweetalert2';
+import { KpiIconBadge } from '../../components/KpiIconBadge';
 import { useAuth } from '../../context/AuthContext';
 import {
   autoScheduleEngine,
@@ -58,6 +60,7 @@ import {
   formatLeaveShortLabel
 } from '../../domain/attendance/DailyFloorStatusHelper';
 import { buildTestStaffRows, isTestStaffId } from '../../domain/scheduling/TestRosterSeed';
+import { syncBranchStoreWifiIp } from '../../core/adapters/NetworkVerificationService';
 import { ENV } from '../../config/env';
 import type { ReplacementRecommendation } from '../../domain/scheduling/ContingencySolver';
 import { STORE_ROLES, type DayMode } from '../../config/constants';
@@ -72,6 +75,7 @@ import type {
 } from '../../types/database.types';
 import { TableAccessBanner, extractLoadErrorMessage } from '../../components/TableAccessBanner';
 import { BranchBlueprintEditorModal } from '../../components/BranchBlueprintEditorModal';
+import { WorkspaceSkeleton } from '../../components/Skeleton';
 
 export interface ManagerCommandViewProps {
   onOpenApprovals?: () => void;
@@ -230,6 +234,7 @@ export const ManagerCommandView: React.FC<ManagerCommandViewProps> = ({ onOpenAp
   const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRecord[]>([]);
   const [loadErrors, setLoadErrors] = useState<string[]>([]);
+  const [initialLoading, setInitialLoading] = useState(true);
 
   const [branch, setBranch] = useState('Calle Taft');
   const [liveToday, setLiveToday] = useState(todayManilaIso());
@@ -266,6 +271,8 @@ export const ManagerCommandView: React.FC<ManagerCommandViewProps> = ({ onOpenAp
   const [savingCoords, setSavingCoords] = useState(false);
   const [geoResult, setGeoResult] = useState<GeofenceCheckResult | null>(null);
   const [geoStatus, setGeoStatus] = useState<{ kind: 'info' | 'error' | 'ok'; text: string } | null>(null);
+  const [wifiSyncBusy, setWifiSyncBusy] = useState(false);
+  const [wifiStatus, setWifiStatus] = useState<{ kind: 'error' | 'ok'; text: string } | null>(null);
   const [testRosterBusy, setTestRosterBusy] = useState(false);
 
   // Real-time Asia/Manila day rollover so the daily blueprint switches automatically every day at midnight
@@ -319,6 +326,7 @@ export const ManagerCommandView: React.FC<ManagerCommandViewProps> = ({ onOpenAp
     if (aprRes.status === 'fulfilled') setApprovals(aprRes.value);
 
     setLoadErrors(errors);
+    setInitialLoading(false);
   };
 
   useEffect(() => {
@@ -980,6 +988,29 @@ export const ManagerCommandView: React.FC<ManagerCommandViewProps> = ({ onOpenAp
     }
   };
 
+  const handleSyncWifiIp = async (mode: 'replace' | 'add' | 'remove', removeIp?: string) => {
+    if (!loc) return;
+    setWifiSyncBusy(true);
+    setWifiStatus(null);
+    try {
+      const res = await syncBranchStoreWifiIp(loc.name, mode, removeIp);
+      if (!res.ok) {
+        setWifiStatus({ kind: 'error', text: res.error ?? 'Could not update Store Wi-Fi IP.' });
+        return;
+      }
+      setWifiStatus({
+        kind: 'ok',
+        text:
+          mode === 'remove'
+            ? `Removed ${removeIp ?? 'IP'} from ${loc.name} Store Wi-Fi allowlist.`
+            : `Registered Store Wi-Fi IP (${res.clientIp ?? 'current router'}) for ${loc.name}.`
+      });
+      await load();
+    } finally {
+      setWifiSyncBusy(false);
+    }
+  };
+
   const previewStats = useMemo(() => {
     if (!preview) return null;
     const counts: Record<DayMode, number> = { REGULAR: 0, PEAK: 0, LOW_TRAFFIC: 0 };
@@ -1108,6 +1139,17 @@ export const ManagerCommandView: React.FC<ManagerCommandViewProps> = ({ onOpenAp
       setTestRosterBusy(false);
     }
   };
+
+  if (initialLoading) {
+    return (
+      <WorkspaceSkeleton
+        label="Loading Manager Command Center and shift planner..."
+        kpiCount={4}
+        tableRows={5}
+        tableCols={5}
+      />
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -1324,33 +1366,41 @@ export const ManagerCommandView: React.FC<ManagerCommandViewProps> = ({ onOpenAp
       {/* Branch KPI Cards */}
       {loc && forecast && startAutoMode && (
         <div className="grid gap-4 md:grid-cols-3">
-          <div className="coffee-card p-5">
-            <p className="text-xs font-semibold uppercase tracking-wider text-roast/60">Branch Hours & Region</p>
-            <p className="mt-1 font-heading text-xl font-black">
-              {loc.is_24_hours
-                ? '24/7 Operations'
-                : `${formatManilaTime(loc.open_time)} – ${formatManilaTime(loc.close_time)}`}
-            </p>
-            <p className="text-xs text-caramel font-semibold mt-1">
-              {loc.region_code} · {loc.cluster_zone} · ₱{loc.base_rate.toFixed(2)}/hr
-            </p>
+          <div className="coffee-card p-5 flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold uppercase tracking-wider text-roast/60">Branch Hours & Region</p>
+              <p className="mt-1 font-heading text-xl font-black">
+                {loc.is_24_hours
+                  ? '24/7 Operations'
+                  : `${formatManilaTime(loc.open_time)} – ${formatManilaTime(loc.close_time)}`}
+              </p>
+              <p className="text-xs text-caramel font-semibold mt-1">
+                {loc.region_code} · {loc.cluster_zone} · ₱{loc.base_rate.toFixed(2)}/hr
+              </p>
+            </div>
+            <KpiIconBadge icon={MapPin} tone="caramel" />
           </div>
-          <div className="coffee-card p-5">
-            <p className="text-xs font-semibold uppercase tracking-wider text-roast/60">Start Date Auto-Forecast</p>
-            <p className="mt-1 font-heading text-xl font-black tabular-nums">{forecast.targetHeadcount} staff target</p>
-            <p className="text-xs text-roast/75 mt-1 flex flex-wrap items-center gap-1.5">
-              <span className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold ${MODE_BADGE_STYLES[startAutoMode.dayMode]}`}>
-                {MODE_LABELS[startAutoMode.dayMode]}
-              </span>
-              <span>{startAutoMode.reason}</span>
-            </p>
+          <div className="coffee-card p-5 flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold uppercase tracking-wider text-roast/60">Start Date Auto-Forecast</p>
+              <p className="mt-1 font-heading text-xl font-black tabular-nums">{forecast.targetHeadcount} staff target</p>
+              <p className="text-xs text-roast/75 mt-1 flex flex-wrap items-center gap-1.5">
+                <span className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-bold ${MODE_BADGE_STYLES[startAutoMode.dayMode]}`}>
+                  {MODE_LABELS[startAutoMode.dayMode]}
+                </span>
+                <span>{startAutoMode.reason}</span>
+              </p>
+            </div>
+            <KpiIconBadge icon={CalendarClock} tone="amber" />
           </div>
-          <div className="coffee-card p-5">
-            <p className="text-xs font-semibold uppercase tracking-wider text-roast/60">Dynamic Gatekeeper</p>
-            <p className="mt-1 text-sm font-semibold text-espresso flex items-center gap-1.5">
-              <ShieldCheck className="h-4 w-4 text-caramel shrink-0" />
-              {gatekeeperService.evaluate(loc, loc.open_time ?? '06:00', loc.close_time ?? '15:00').reason}
-            </p>
+          <div className="coffee-card p-5 flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <p className="text-xs font-semibold uppercase tracking-wider text-roast/60">Dynamic Gatekeeper</p>
+              <p className="mt-1 text-sm font-semibold text-espresso leading-snug">
+                {gatekeeperService.evaluate(loc, loc.open_time ?? '06:00', loc.close_time ?? '15:00').reason}
+              </p>
+            </div>
+            <KpiIconBadge icon={ShieldCheck} tone="emerald" />
           </div>
         </div>
       )}
@@ -1760,6 +1810,76 @@ export const ManagerCommandView: React.FC<ManagerCommandViewProps> = ({ onOpenAp
               </p>
             </div>
           )}
+
+          {/* Store Wi-Fi IP Allowlist (Anti-GPS-Spoofing) */}
+          <div className="pt-4 border-t border-stone-200 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h3 className="font-heading text-sm font-bold text-espresso flex items-center gap-2">
+                  <Wifi className="h-4 w-4 text-caramel" /> Store Wi-Fi IP Allowlist ({loc.name})
+                </h3>
+                <p className="text-xs text-roast/65 mt-0.5">
+                  Connect to this branch’s café Wi-Fi and click Sync Store Wi-Fi IP. Personal Portal Time In &amp; Time Out require both this Wi-Fi IP and a live 60-second Kiosk QR scan.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleSyncWifiIp('replace')}
+                  disabled={wifiSyncBusy}
+                  className="btn-primary text-xs min-h-[40px] px-3.5 whitespace-nowrap shrink-0 disabled:opacity-45"
+                >
+                  <Wifi className="h-3.5 w-3.5 text-caramel" /> {wifiSyncBusy ? 'Syncing…' : 'Sync Store Wi-Fi IP'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSyncWifiIp('add')}
+                  disabled={wifiSyncBusy}
+                  className="btn-ghost text-xs min-h-[40px] px-3 whitespace-nowrap shrink-0 disabled:opacity-45"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Add Backup IP
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {(loc.allowed_wifi_ips ?? []).length === 0 ? (
+                <p className="text-xs font-medium text-amber-800">
+                  No Store Wi-Fi IP registered yet — personal phone punches for {loc.name} will be blocked until synced.
+                </p>
+              ) : (
+                (loc.allowed_wifi_ips ?? []).map((ip) => (
+                  <span
+                    key={ip}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-stone-200 bg-latte/45 px-2.5 py-1 text-xs font-mono font-semibold text-espresso tabular-nums"
+                  >
+                    {ip}
+                    <button
+                      type="button"
+                      onClick={() => handleSyncWifiIp('remove', ip)}
+                      disabled={wifiSyncBusy}
+                      aria-label={`Remove ${ip}`}
+                      className="text-roast/55 hover:text-red-700 transition-colors"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </span>
+                ))
+              )}
+            </div>
+
+            {wifiStatus && (
+              <div
+                className={`rounded-xl px-3.5 py-2.5 text-xs font-medium ${
+                  wifiStatus.kind === 'error'
+                    ? 'bg-red-50 border border-red-200 text-red-800'
+                    : 'bg-emerald-50 border border-emerald-200 text-emerald-800'
+                }`}
+              >
+                {wifiStatus.text}
+              </div>
+            )}
+          </div>
         </section>
       )}
 
