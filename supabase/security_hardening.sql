@@ -11,10 +11,7 @@
 -- 1. SUPABASE AUTH (JWT) LINK & ISOLATED SECRETS TABLE
 -- ============================================================================
 ALTER TABLE staff
-  ADD COLUMN IF NOT EXISTS auth_user_id UUID UNIQUE,
-  ADD COLUMN IF NOT EXISTS sss_number TEXT,
-  ADD COLUMN IF NOT EXISTS philhealth_number TEXT,
-  ADD COLUMN IF NOT EXISTS pagibig_number TEXT;
+  ADD COLUMN IF NOT EXISTS auth_user_id UUID UNIQUE;
 
 DO $$
 BEGIN
@@ -28,8 +25,7 @@ END $$;
 ALTER TABLE locations
   ADD COLUMN IF NOT EXISTS latitude DOUBLE PRECISION,
   ADD COLUMN IF NOT EXISTS longitude DOUBLE PRECISION,
-  ADD COLUMN IF NOT EXISTS geofence_radius_m INT DEFAULT 20,
-  ADD COLUMN IF NOT EXISTS allowed_wifi_ips TEXT[] DEFAULT '{}';
+  ADD COLUMN IF NOT EXISTS geofence_radius_m INT DEFAULT 20;
 
 -- Move sensitive fields out of client-readable staff rows (lock with zero client policies)
 CREATE TABLE IF NOT EXISTS staff_secrets (
@@ -63,8 +59,7 @@ SELECT
   emp_id, auth_user_id, name, role, secondary_roles, branch, pay_type,
   rate, allowance, type, availability, pto_balance, manager_id, restriction,
   hire_date, reference_photo, security_question, is_setup_complete, is_locked,
-  strikes, hustle_badges, account_status, created_at,
-  sss_number, philhealth_number, pagibig_number
+  strikes, hustle_badges, account_status, created_at
 FROM staff;
 
 -- ============================================================================
@@ -213,15 +208,15 @@ CREATE POLICY templates_read_auth ON branch_shift_templates
   FOR SELECT TO authenticated USING (TRUE);
 CREATE POLICY templates_mgr_write ON branch_shift_templates
   FOR ALL TO authenticated
-  USING (public.current_staff_role() IN ('Admin', 'HR', 'Manager', 'Floor Manager', 'Supervisor'))
-  WITH CHECK (public.current_staff_role() IN ('Admin', 'HR', 'Manager', 'Floor Manager', 'Supervisor'));
+  USING (public.current_staff_role() IN ('Admin', 'HR', 'Manager', 'Supervisor'))
+  WITH CHECK (public.current_staff_role() IN ('Admin', 'HR', 'Manager', 'Supervisor'));
 
 CREATE POLICY holidays_read_auth ON holidays
   FOR SELECT TO authenticated USING (TRUE);
 CREATE POLICY holidays_admin_write ON holidays
   FOR ALL TO authenticated
-  USING (public.current_staff_role() IN ('Admin', 'HR', 'Finance', 'Head Finance'))
-  WITH CHECK (public.current_staff_role() IN ('Admin', 'HR', 'Finance', 'Head Finance'));
+  USING (public.current_staff_role() IN ('Admin', 'HR'))
+  WITH CHECK (public.current_staff_role() IN ('Admin', 'HR'));
 
 -- staff: self-read, HR/Admin/Manager/Finance read scoped; HR/Admin write
 CREATE POLICY staff_read_self_or_priv ON staff
@@ -249,22 +244,7 @@ CREATE POLICY shifts_write_mgr ON shifts
   USING (public.current_staff_role() IN ('Admin', 'HR', 'Finance', 'Head Finance', 'Manager', 'Floor Manager', 'Supervisor'))
   WITH CHECK (public.current_staff_role() IN ('Admin', 'HR', 'Finance', 'Head Finance', 'Manager', 'Floor Manager', 'Supervisor'));
 
--- shift_logs: enforce 1 row per employee per day (deduplicate older rows safely first)
-WITH ranked_logs AS (
-  SELECT id,
-         ROW_NUMBER() OVER (
-           PARTITION BY emp_id, date
-           ORDER BY (time_out IS NOT NULL) DESC, created_at DESC, id DESC
-         ) AS rn
-  FROM public.shift_logs
-)
-DELETE FROM public.shift_logs
-WHERE id IN (SELECT id FROM ranked_logs WHERE rn > 1);
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_shift_logs_emp_date_unique
-  ON public.shift_logs (emp_id, date);
-
--- shift_logs: self read/write; Manager+ read/write (supports Store Kiosk punches for staff)
+-- shift_logs: self read/insert; managers/HR/Finance read
 CREATE POLICY shift_logs_read_scoped ON shift_logs
   FOR SELECT TO authenticated
   USING (
@@ -272,22 +252,13 @@ CREATE POLICY shift_logs_read_scoped ON shift_logs
     OR public.current_staff_role() IN ('Admin', 'HR', 'Finance', 'Head Finance', 'Supervisor')
     OR (public.current_staff_role() IN ('Manager', 'Floor Manager') AND (branch = public.current_staff_branch() OR punched_in_branch = public.current_staff_branch()))
   );
-CREATE POLICY shift_logs_insert_self_or_kiosk ON shift_logs
+CREATE POLICY shift_logs_insert_self ON shift_logs
   FOR INSERT TO authenticated
-  WITH CHECK (
-    emp_id = public.current_staff_emp_id()
-    OR public.current_staff_role() IN ('Admin', 'HR', 'Finance', 'Head Finance', 'Manager', 'Floor Manager', 'Supervisor')
-  );
-CREATE POLICY shift_logs_update_self_or_kiosk ON shift_logs
+  WITH CHECK (emp_id = public.current_staff_emp_id());
+CREATE POLICY shift_logs_update_self_or_hr ON shift_logs
   FOR UPDATE TO authenticated
-  USING (
-    emp_id = public.current_staff_emp_id()
-    OR public.current_staff_role() IN ('Admin', 'HR', 'Finance', 'Head Finance', 'Manager', 'Floor Manager', 'Supervisor')
-  )
-  WITH CHECK (
-    emp_id = public.current_staff_emp_id()
-    OR public.current_staff_role() IN ('Admin', 'HR', 'Finance', 'Head Finance', 'Manager', 'Floor Manager', 'Supervisor')
-  );
+  USING (emp_id = public.current_staff_emp_id() OR public.current_staff_role() IN ('Admin', 'HR'))
+  WITH CHECK (emp_id = public.current_staff_emp_id() OR public.current_staff_role() IN ('Admin', 'HR'));
 
 -- timesheets: self-read; Finance/Head Finance/Admin full access (payroll mutations also gated via RPC)
 CREATE POLICY timesheets_read_scoped ON timesheets
@@ -301,89 +272,28 @@ CREATE POLICY timesheets_finance_write ON timesheets
   USING (public.current_staff_role() IN ('Admin', 'Finance', 'Head Finance'))
   WITH CHECK (public.current_staff_role() IN ('Admin', 'Finance', 'Head Finance'));
 
--- Strict role-per-lane authorization helper (Finance-only, HR-only, Manager+ Scheduling, Admin-all)
-CREATE OR REPLACE FUNCTION public.can_role_access_approval(p_role TEXT, p_action TEXT)
-RETURNS BOOLEAN
-LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
-  SELECT CASE
-    WHEN p_role = 'Admin' THEN TRUE
-    WHEN p_action = 'EARLY_OUT_FULL_PAY'
-      THEN p_role IN ('Finance', 'Head Finance', 'HR')
-    WHEN p_action IN ('PAYROLL_CUTOFF', 'OT_APPROVE', 'FORGIVE_UNDERTIME')
-      THEN p_role IN ('Finance', 'Head Finance')
-    WHEN p_action IN ('STAFF_EDIT', 'STAFF_TERMINATE', 'SECURITY_UNLOCK', 'SHIFT_INVALIDATE', 'LEAVE_ACTION', 'MASS_LEAVE_ACTION', 'ADD_HOLIDAY')
-      THEN p_role = 'HR'
-    WHEN p_action = 'PUBLISH_SCHEDULE'
-      THEN p_role IN ('HR', 'Finance', 'Head Finance', 'Manager', 'Floor Manager', 'Supervisor')
-    WHEN p_action IN ('SHIFT_ADJUST')
-      THEN p_role IN ('HR', 'Supervisor', 'Manager', 'Floor Manager')
-    ELSE FALSE
-  END;
-$$;
-REVOKE ALL ON FUNCTION public.can_role_access_approval(TEXT, TEXT) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.can_role_access_approval(TEXT, TEXT) TO authenticated;
-
--- hr_approvals: strict lane-isolated read & insert; updates happen ONLY via co_sign_approval() / reject_approval() RPCs
+-- hr_approvals: sub-admins read & insert requests; updates happen ONLY via co_sign_approval() RPC
 CREATE POLICY approvals_read_subadmin ON hr_approvals
   FOR SELECT TO authenticated
-  USING (
-    public.can_role_access_approval(public.current_staff_role(), action_type)
-    OR requested_by = public.current_staff_emp_id()
-  );
+  USING (public.is_sub_admin());
 CREATE POLICY approvals_insert_subadmin ON hr_approvals
   FOR INSERT TO authenticated
-  WITH CHECK (
-    status = 'Pending'
-    AND jsonb_typeof(COALESCE(approved_by, '[]'::jsonb)) = 'array'
-    AND (
-      (
-        action_type = 'EARLY_OUT_FULL_PAY'
-        AND jsonb_array_length(COALESCE(approved_by, '[]'::jsonb)) = 0
-        AND (
-          requested_by = public.current_staff_emp_id()
-          OR public.current_staff_role() IN ('Admin', 'HR', 'Finance', 'Head Finance', 'Manager', 'Floor Manager', 'Supervisor')
-        )
-      )
-      OR (
-        public.can_role_access_approval(public.current_staff_role(), action_type)
-        AND requested_by = public.current_staff_emp_id()
-        AND (
-          jsonb_array_length(COALESCE(approved_by, '[]'::jsonb)) = 0
-          OR (
-            jsonb_array_length(COALESCE(approved_by, '[]'::jsonb)) = 1
-            AND approved_by->0 = to_jsonb(public.current_staff_emp_id())
-          )
-        )
-      )
-    )
-  );
+  WITH CHECK (public.is_sub_admin() AND requested_by = public.current_staff_emp_id());
 
--- leaves: self read/insert; HR/Admin full update; Managers/Floor Managers/Supervisors read & approve/decline Schedule Requests
+-- leaves: self read/insert; HR/Admin/Manager read/update
 CREATE POLICY leaves_read_scoped ON leaves
   FOR SELECT TO authenticated
   USING (
     emp_id = public.current_staff_emp_id()
-    OR public.current_staff_role() IN ('Admin', 'HR', 'Supervisor', 'Manager', 'Floor Manager')
+    OR public.current_staff_role() IN ('Admin', 'HR', 'Manager', 'Floor Manager')
   );
 CREATE POLICY leaves_insert_self ON leaves
   FOR INSERT TO authenticated
   WITH CHECK (emp_id = public.current_staff_emp_id());
 CREATE POLICY leaves_hr_update ON leaves
   FOR UPDATE TO authenticated
-  USING (
-    public.current_staff_role() IN ('Admin', 'HR')
-    OR (
-      type = 'Schedule Request'
-      AND public.current_staff_role() IN ('Manager', 'Floor Manager', 'Supervisor')
-    )
-  )
-  WITH CHECK (
-    public.current_staff_role() IN ('Admin', 'HR')
-    OR (
-      type = 'Schedule Request'
-      AND public.current_staff_role() IN ('Manager', 'Floor Manager', 'Supervisor')
-    )
-  );
+  USING (public.current_staff_role() IN ('Admin', 'HR'))
+  WITH CHECK (public.current_staff_role() IN ('Admin', 'HR'));
 
 -- sales_data: Finance/Admin/Manager read; Finance/Admin write
 CREATE POLICY sales_read_scoped ON sales_data
@@ -471,39 +381,36 @@ DECLARE
   v_emp_id TEXT := public.current_staff_emp_id();
   v_role   TEXT := public.current_staff_role();
   v_rec    hr_approvals%ROWTYPE;
-  v_sigs         JSONB;
-  v_req          INT;
-  v_branch       TEXT;
-  v_shift_log_id UUID;
-  v_inv_emp      TEXT;
-  v_inv_date     DATE;
-  v_inv_reason   TEXT;
-  v_leave_rec    leaves%ROWTYPE;
-  v_leave_days   NUMERIC;
-  v_next_status  TEXT;
+  v_sigs   JSONB;
+  v_req    INT;
 BEGIN
   PERFORM set_config('calle.trusted_rpc', 'on', true);
 
-  IF v_emp_id IS NULL OR v_role IS NULL THEN
-    RAISE EXCEPTION 'Unauthorized: authenticated staff session required';
+  IF v_emp_id IS NULL OR NOT public.is_sub_admin() THEN
+    RAISE EXCEPTION 'Unauthorized: Sub-Admin JWT session required';
   END IF;
 
   SELECT * INTO v_rec FROM hr_approvals WHERE id = p_approval_id FOR UPDATE;
   IF NOT FOUND THEN RAISE EXCEPTION 'Approval record not found'; END IF;
   IF v_rec.status <> 'Pending' THEN RAISE EXCEPTION 'Approval is already %', v_rec.status; END IF;
 
-  -- Strict lane-isolated role authorization (server-enforced)
-  IF NOT public.can_role_access_approval(v_role, v_rec.action_type) THEN
-    RAISE EXCEPTION 'Role % is not authorized to sign %', v_role, v_rec.action_type;
-  END IF;
-
-  -- Enforce unique signer (submitter cannot co-sign their own draft)
+  -- Enforce unique signer
   IF v_rec.approved_by ? v_emp_id THEN
     RAISE EXCEPTION 'Duplicate signature: % already signed', v_emp_id;
   END IF;
 
+  -- Role authorization matrix (server-enforced)
+  IF v_role <> 'Admin' THEN
+    IF v_rec.action_type IN ('PAYROLL_CUTOFF', 'OT_APPROVE') AND v_role NOT IN ('Finance', 'Head Finance') THEN
+      RAISE EXCEPTION 'Role % cannot sign %', v_role, v_rec.action_type;
+    END IF;
+    IF v_rec.action_type IN ('STAFF_EDIT', 'STAFF_TERMINATE', 'SECURITY_UNLOCK', 'ADD_HOLIDAY') AND v_role <> 'HR' THEN
+      RAISE EXCEPTION 'Role % cannot sign %', v_role, v_rec.action_type;
+    END IF;
+  END IF;
+
   v_sigs := COALESCE(v_rec.approved_by, '[]'::jsonb) || to_jsonb(v_emp_id);
-  v_req := 2;
+  v_req := CASE WHEN v_rec.action_type = 'PUBLISH_SCHEDULE' THEN 3 ELSE 2 END;
 
   IF jsonb_array_length(v_sigs) >= v_req THEN
     UPDATE hr_approvals SET approved_by = v_sigs, status = 'Approved' WHERE id = p_approval_id;
@@ -518,126 +425,12 @@ BEGIN
       SET ot_approved = TRUE, ot_hrs = LEAST(2.0, GREATEST(0, COALESCE((v_rec.payload->>'ot_hrs')::numeric, 0)))
       WHERE id = (v_rec.payload->>'timesheet_id')::uuid;
     ELSIF v_rec.action_type = 'PAYROLL_CUTOFF' THEN
-      UPDATE timesheets t
-      SET is_paid = TRUE
-      WHERE t.is_paid = FALSE
-        AND (
-          jsonb_typeof(v_rec.payload->'unpaid_timesheet_ids') IS DISTINCT FROM 'array'
-          OR jsonb_array_length(v_rec.payload->'unpaid_timesheet_ids') = 0
-          OR t.id::text IN (
-            SELECT jsonb_array_elements_text(v_rec.payload->'unpaid_timesheet_ids')
-          )
-        )
-        AND NOT EXISTS (
-          SELECT 1
-          FROM public.shift_logs sl
-          WHERE sl.emp_id = t.emp_id
-            AND sl.date = t.date
-            AND sl.is_invalidated = TRUE
-        );
+      UPDATE timesheets SET is_paid = TRUE WHERE is_paid = FALSE;
     ELSIF v_rec.action_type = 'FORGIVE_UNDERTIME' THEN
       UPDATE timesheets SET undertime_deduct = 0 WHERE id = (v_rec.payload->>'timesheet_id')::uuid;
-    ELSIF v_rec.action_type = 'EARLY_OUT_FULL_PAY' THEN
-      v_shift_log_id := (v_rec.payload->>'shift_log_id')::uuid;
-      UPDATE public.shift_logs
-      SET hr_note = 'Early Out — Full Pay Approved'
-      WHERE id = v_shift_log_id
-      RETURNING emp_id, date INTO v_inv_emp, v_inv_date;
-      IF NOT FOUND THEN
-        RAISE EXCEPTION 'Target shift_log % not found', v_shift_log_id;
-      END IF;
-      UPDATE public.timesheets
-      SET reg_hrs = 8,
-          undertime_deduct = 0,
-          gross_pay = ROUND((8 * COALESCE(base_rate, 0) + (CASE WHEN ot_approved THEN COALESCE(ot_hrs, 0) * COALESCE(base_rate, 0) * 1.25 ELSE 0 END) + COALESCE(nd_pay, 0) + COALESCE(allowance, 0) + COALESCE(deployment_allowance, 0))::numeric, 2),
-          sss_deduct = ROUND(((8 * COALESCE(base_rate, 0) + (CASE WHEN ot_approved THEN COALESCE(ot_hrs, 0) * COALESCE(base_rate, 0) * 1.25 ELSE 0 END) + COALESCE(nd_pay, 0) + COALESCE(allowance, 0)) * 0.045)::numeric, 2),
-          phic_deduct = ROUND(((8 * COALESCE(base_rate, 0) + (CASE WHEN ot_approved THEN COALESCE(ot_hrs, 0) * COALESCE(base_rate, 0) * 1.25 ELSE 0 END) + COALESCE(nd_pay, 0) + COALESCE(allowance, 0)) * 0.025)::numeric, 2),
-          net_pay = GREATEST(0, ROUND((
-            (8 * COALESCE(base_rate, 0) + (CASE WHEN ot_approved THEN COALESCE(ot_hrs, 0) * COALESCE(base_rate, 0) * 1.25 ELSE 0 END) + COALESCE(nd_pay, 0) + COALESCE(allowance, 0) + COALESCE(deployment_allowance, 0))
-            - ((8 * COALESCE(base_rate, 0) + (CASE WHEN ot_approved THEN COALESCE(ot_hrs, 0) * COALESCE(base_rate, 0) * 1.25 ELSE 0 END) + COALESCE(nd_pay, 0) + COALESCE(allowance, 0)) * 0.07)
-            - COALESCE(hdmf_deduct, 5)
-            - COALESCE(late_deduct, 0)
-          )::numeric, 2)),
-          note = 'Early Out — Full Pay Approved'
-      WHERE emp_id = v_inv_emp
-        AND date = v_inv_date
-        AND is_paid = FALSE;
     ELSIF v_rec.action_type = 'LEAVE_ACTION' THEN
-      v_next_status := COALESCE(v_rec.payload->>'status', 'Approved');
-      SELECT * INTO v_leave_rec
-      FROM public.leaves
-      WHERE id = (v_rec.payload->>'leave_id')::uuid
-      FOR UPDATE;
-      IF FOUND THEN
-        UPDATE public.leaves
-        SET status = v_next_status
-        WHERE id = v_leave_rec.id;
-
-        IF v_leave_rec.status <> 'Approved'
-           AND v_next_status = 'Approved'
-           AND COALESCE(v_leave_rec.is_paid, FALSE) = TRUE
-           AND COALESCE(v_leave_rec.type, '') <> 'Schedule Request' THEN
-          v_leave_days := GREATEST(
-            0,
-            (COALESCE(v_leave_rec.end_date, v_leave_rec.start_date) - v_leave_rec.start_date) + 1
-          );
-          IF COALESCE(v_leave_rec.duration, 'Full') = 'Half' THEN
-            v_leave_days := ROUND((v_leave_days * 0.5)::numeric, 2);
-          END IF;
-          IF v_leave_days > 0 THEN
-            UPDATE public.staff
-            SET pto_balance = GREATEST(0, ROUND((COALESCE(pto_balance, 0) - v_leave_days)::numeric, 2))
-            WHERE emp_id = v_leave_rec.emp_id;
-          END IF;
-        END IF;
-      END IF;
-    ELSIF v_rec.action_type = 'SHIFT_INVALIDATE' THEN
-      v_shift_log_id := (v_rec.payload->>'shift_log_id')::uuid;
-      v_inv_reason := COALESCE(NULLIF(BTRIM(v_rec.payload->>'reason'), ''), 'Tagged invalid by HR');
-      UPDATE public.shift_logs
-      SET is_invalidated = TRUE,
-          hr_note = 'INVALIDATED: ' || LEFT(v_inv_reason, 240)
-      WHERE id = v_shift_log_id
-      RETURNING emp_id, date INTO v_inv_emp, v_inv_date;
-      IF NOT FOUND THEN
-        RAISE EXCEPTION 'Target shift_log % not found', v_shift_log_id;
-      END IF;
-      DELETE FROM public.timesheets
-      WHERE emp_id = v_inv_emp
-        AND date = v_inv_date
-        AND is_paid = FALSE;
-    ELSIF v_rec.action_type = 'PUBLISH_SCHEDULE' THEN
-      v_branch := NULLIF(BTRIM(v_rec.payload->>'branch'), '');
-      IF v_branch IS NULL THEN
-        RAISE EXCEPTION 'Invalid PUBLISH_SCHEDULE payload: branch is required';
-      END IF;
-      DELETE FROM public.shifts
-      WHERE branch = v_branch
-        AND date IN (
-          SELECT (d)::date
-          FROM jsonb_array_elements_text(COALESCE(v_rec.payload->'dates', '[]'::jsonb)) AS d
-        );
-      INSERT INTO public.shifts (id, emp_id, barista, branch, date, start_time, end_time, role, is_standby)
-      SELECT
-        sh->>'id',
-        sh->>'emp_id',
-        sh->>'barista',
-        v_branch,
-        (sh->>'date')::date,
-        sh->>'start_time',
-        sh->>'end_time',
-        sh->>'role',
-        COALESCE((sh->>'is_standby')::boolean, FALSE)
-      FROM jsonb_array_elements(COALESCE(v_rec.payload->'shifts', '[]'::jsonb)) AS sh
-      ON CONFLICT (id) DO UPDATE SET
-        emp_id     = EXCLUDED.emp_id,
-        barista    = EXCLUDED.barista,
-        branch     = EXCLUDED.branch,
-        date       = EXCLUDED.date,
-        start_time = EXCLUDED.start_time,
-        end_time   = EXCLUDED.end_time,
-        role       = EXCLUDED.role,
-        is_standby = EXCLUDED.is_standby;
+      UPDATE leaves SET status = COALESCE(v_rec.payload->>'status', 'Approved')
+      WHERE id = (v_rec.payload->>'leave_id')::uuid;
     END IF;
 
     RETURN jsonb_build_object('status', 'Approved', 'signatures', jsonb_array_length(v_sigs), 'required', v_req);
@@ -656,25 +449,18 @@ RETURNS JSONB
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
 DECLARE
   v_emp_id TEXT := public.current_staff_emp_id();
-  v_role   TEXT := public.current_staff_role();
-  v_rec    hr_approvals%ROWTYPE;
 BEGIN
-  IF v_emp_id IS NULL OR v_role IS NULL THEN
-    RAISE EXCEPTION 'Unauthorized: authenticated staff session required';
-  END IF;
-
-  SELECT * INTO v_rec FROM hr_approvals WHERE id = p_approval_id FOR UPDATE;
-  IF NOT FOUND OR v_rec.status <> 'Pending' THEN
-    RAISE EXCEPTION 'Pending approval not found';
-  END IF;
-
-  IF NOT public.can_role_access_approval(v_role, v_rec.action_type) AND v_rec.requested_by <> v_emp_id THEN
-    RAISE EXCEPTION 'Role % is not authorized to reject %', v_role, v_rec.action_type;
+  IF v_emp_id IS NULL OR NOT public.is_sub_admin() THEN
+    RAISE EXCEPTION 'Unauthorized: Sub-Admin JWT session required';
   END IF;
 
   UPDATE hr_approvals
   SET status = 'Rejected'
   WHERE id = p_approval_id AND status = 'Pending';
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Pending approval not found';
+  END IF;
 
   RETURN jsonb_build_object('status', 'Rejected');
 END;
@@ -773,15 +559,18 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.login_events TO service_rol
 
 DROP POLICY IF EXISTS login_events_insert_self ON public.login_events;
 DROP POLICY IF EXISTS login_events_read_scoped ON public.login_events;
-DROP POLICY IF EXISTS login_events_read_admin_only ON public.login_events;
 
 -- Authenticated users may only log their own LOGIN / LOGOUT event (cannot spoof others)
 CREATE POLICY login_events_insert_self ON public.login_events
   FOR INSERT TO authenticated
   WITH CHECK (emp_id = public.current_staff_emp_id());
 
--- STRICTLY Admin only can read app login & device history
-CREATE POLICY login_events_read_admin_only ON public.login_events
+-- Admin/HR/Finance/Head Finance/Supervisor read all branches; Managers read their branch; staff read own
+CREATE POLICY login_events_read_scoped ON public.login_events
   FOR SELECT TO authenticated
-  USING (public.current_staff_role() = 'Admin');
+  USING (
+    emp_id = public.current_staff_emp_id()
+    OR public.current_staff_role() IN ('Admin', 'HR', 'Finance', 'Head Finance', 'Supervisor')
+    OR (public.current_staff_role() IN ('Manager', 'Floor Manager') AND branch = public.current_staff_branch())
+  );
 

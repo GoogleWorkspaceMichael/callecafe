@@ -25,18 +25,10 @@ export class SupabaseWriter implements IDataWriter {
         if (error) return { success: false, source: this.name, error: error.message };
       } else if (command.action === 'PATCH') {
         if (!command.matchField) return { success: false, source: this.name, error: 'Missing matchField for PATCH' };
-        const { data, error } = await table
+        const { error } = await table
           .update(command.payload as Record<string, unknown>)
-          .eq(command.matchField, command.matchValue as string)
-          .select(command.matchField);
+          .eq(command.matchField, command.matchValue as string);
         if (error) return { success: false, source: this.name, error: error.message };
-        if (!data || data.length === 0) {
-          return {
-            success: false,
-            source: this.name,
-            error: `Update on ${command.supabaseTable} affected 0 rows (permission denied or record not found).`
-          };
-        }
       } else if (command.action === 'DELETE') {
         if (!command.matchField) return { success: false, source: this.name, error: 'Missing matchField for DELETE' };
         const { error } = await table.delete().eq(command.matchField, command.matchValue as string);

@@ -45,5 +45,4 @@ export interface IMediaCapture {
 
 export interface IGeolocationService {
   getCurrentCoordinates(): Promise<{ lat: number; lng: number; accuracy: number } | null>;
-  startWarmUp?(): () => void;
 }

@@ -23,156 +23,108 @@ interface AppShellProps {
   children: React.ReactNode;
 }
 
-/** Isolated 1-second Manila clock so ticking never re-renders or resets the scrollable sidebar nav. */
-const SidebarClock: React.FC = React.memo(() => {
-  const [clock, setClock] = useState(() => new Date());
-
-  useEffect(() => {
-    const id = window.setInterval(() => setClock(new Date()), 1000);
-    return () => window.clearInterval(id);
-  }, []);
-
-  const timeStr = clock.toLocaleTimeString('en-PH', {
-    timeZone: 'Asia/Manila',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit'
-  });
-  const dateStr = clock.toLocaleDateString('en-PH', {
-    timeZone: 'Asia/Manila',
-    weekday: 'short',
-    month: 'short',
-    day: 'numeric'
-  });
-
-  return (
-    <div className="mt-4 rounded-2xl bg-beanCore border border-roast/80 px-4 py-3 shadow-inner">
-      <div className="font-mono text-xl font-bold tracking-wider text-latte tabular-nums">{timeStr}</div>
-      <div className="mt-0.5 flex items-center justify-between text-[11px] text-latte/65">
-        <span>{dateStr}</span>
-        <span className="font-semibold text-emerald-300/90">
-          {ENV.IS_DEMO_MODE ? 'DEMO' : 'LIVE'}
-        </span>
-      </div>
-    </div>
-  );
-});
-SidebarClock.displayName = 'SidebarClock';
-
-interface SidebarPanelProps {
-  user: SessionUser;
-  navItems: NavItem[];
-  activeView: string;
-  onSelectView: (id: string) => void;
-  onLogout: () => void;
-  onCloseDrawer?: () => void;
-}
-
-/** Stable top-level sidebar component so React preserves <nav> scrollTop across ticks and state updates. */
-const SidebarPanel: React.FC<SidebarPanelProps> = ({
-  user,
-  navItems,
-  activeView,
-  onSelectView,
-  onLogout,
-  onCloseDrawer
-}) => (
-  <div className="relative flex h-full min-h-0 flex-col overflow-hidden rounded-3xl bg-espresso text-latte border border-roast shadow-roast">
-    <div className="pointer-events-none absolute inset-x-0 top-0 h-44 bg-gradient-to-b from-caramel/20 via-caramel/5 to-transparent" />
-
-    <div className="relative shrink-0 p-5 pb-3.5">
-      <div className="flex items-center gap-2.5 pr-8 lg:pr-0">
-        <CalleCafeLogo variant="mark" tone="light" />
-        <div className="min-w-0">
-          <p className="font-heading text-lg font-black leading-none text-latte whitespace-nowrap">Calle Cafe</p>
-          <p className="mt-1 text-[10px] font-semibold tracking-[0.22em] text-caramel whitespace-nowrap">BY DON GABRIEL</p>
-        </div>
-      </div>
-
-      <SidebarClock />
-    </div>
-
-    <nav
-      aria-label="Primary navigation"
-      className="relative flex-1 min-h-0 space-y-1 overflow-y-auto overscroll-contain px-3 pt-1 pb-8"
-      style={{ WebkitOverflowScrolling: 'touch' }}
-    >
-      {navItems.map((item) => {
-        const Icon = item.icon;
-        const active = item.id === activeView;
-        return (
-          <button
-            key={item.id}
-            type="button"
-            onClick={() => {
-              onSelectView(item.id);
-              onCloseDrawer?.();
-            }}
-            className={`flex w-full min-h-[44px] items-center justify-between rounded-2xl px-3.5 py-2.5 text-sm font-medium transition-colors duration-150 touch-manipulation ${
-              active
-                ? 'bg-caramel text-white shadow-sm'
-                : 'text-latte/80 hover:bg-roast/80 hover:text-latte'
-            }`}
-          >
-            <span className="flex items-center gap-3 min-w-0">
-              <Icon className="h-4 w-4 shrink-0" />
-              <span className="truncate whitespace-nowrap">{item.label}</span>
-            </span>
-            {Boolean(item.badge) && (
-              <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums shrink-0 ${active ? 'bg-espresso text-latte' : 'bg-caramel/25 text-caramel'}`}>
-                {item.badge}
-              </span>
-            )}
-          </button>
-        );
-      })}
-    </nav>
-
-    <div className="relative shrink-0 border-t border-roast/80 p-4">
-      <div className="mb-3 flex items-center gap-3">
-        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-roast font-heading font-bold text-caramel">
-          {user.displayName.slice(0, 1)}
-        </div>
-        <div className="min-w-0 flex-1">
-          <p className="truncate text-sm font-semibold text-latte">{user.displayName}</p>
-          <p className="truncate text-xs text-latte/60">{user.role} · {user.branch.replace('Calle ', '')}</p>
-        </div>
-      </div>
-      <button
-        type="button"
-        onClick={onLogout}
-        className="flex w-full min-h-[44px] items-center justify-center gap-2 rounded-2xl bg-roast/70 text-sm font-medium text-latte/90 transition-colors hover:bg-red-900/60 hover:text-white whitespace-nowrap"
-      >
-        <LogOut className="h-4 w-4" /> Sign Out
-      </button>
-    </div>
-  </div>
-);
-
 export const AppShell: React.FC<AppShellProps> = ({
   user, navItems, activeView, onSelectView, onLogout, disciplinaryBanner, pageTitle, pageSubtitle, children
 }) => {
+  const [clock, setClock] = useState(() => new Date());
   const [drawerOpen, setDrawerOpen] = useState(false);
+
+  useEffect(() => {
+    const id = setInterval(() => setClock(new Date()), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  const timeStr = clock.toLocaleTimeString('en-PH', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const dateStr = clock.toLocaleDateString('en-PH', { weekday: 'short', month: 'short', day: 'numeric' });
   const mobileTabs = navItems.slice(0, 4);
 
+  const SidebarBody = () => (
+    <div className="relative flex h-full flex-col overflow-hidden rounded-3xl bg-espresso text-latte border border-roast shadow-roast">
+      <div className="pointer-events-none absolute inset-x-0 top-0 h-44 bg-gradient-to-b from-caramel/20 via-caramel/5 to-transparent" />
+
+      <div className="relative p-5 pb-4">
+        <div className="flex items-center gap-2.5">
+          <CalleCafeLogo variant="mark" tone="light" />
+          <div className="min-w-0">
+            <p className="font-heading text-lg font-black leading-none text-latte whitespace-nowrap">Calle Cafe</p>
+            <p className="mt-1 text-[10px] font-semibold tracking-[0.22em] text-caramel whitespace-nowrap">BY DON GABRIEL</p>
+          </div>
+        </div>
+
+        <div className="mt-4 rounded-2xl bg-beanCore border border-roast/80 px-4 py-3 shadow-inner">
+          <div className="font-mono text-xl font-bold tracking-wider text-latte tabular-nums">{timeStr}</div>
+          <div className="mt-0.5 flex items-center justify-between text-[11px] text-latte/65">
+            <span>{dateStr}</span>
+            <span className="inline-flex items-center gap-1">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+              {ENV.IS_DEMO_MODE ? 'DEMO' : 'LIVE'}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <nav aria-label="Primary navigation" className="relative flex-1 space-y-1 overflow-y-auto px-3 pb-4">
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const active = item.id === activeView;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => { onSelectView(item.id); setDrawerOpen(false); }}
+              className={`flex w-full min-h-[44px] items-center justify-between rounded-2xl px-3.5 py-2.5 text-sm font-medium transition-all duration-200 touch-manipulation ${
+                active
+                  ? 'bg-caramel text-white shadow-sm'
+                  : 'text-latte/80 hover:bg-roast/80 hover:text-latte'
+              }`}
+            >
+              <span className="flex items-center gap-3">
+                <Icon className="h-4 w-4 shrink-0" />
+                <span className="truncate">{item.label}</span>
+              </span>
+              {Boolean(item.badge) && (
+                <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums ${active ? 'bg-espresso text-latte' : 'bg-caramel/25 text-caramel'}`}>
+                  {item.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </nav>
+
+      <div className="relative border-t border-roast/80 p-4">
+        <div className="mb-3 flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-roast font-heading font-bold text-caramel">
+            {user.displayName.slice(0, 1)}
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-sm font-semibold text-latte">{user.displayName}</p>
+            <p className="truncate text-xs text-latte/60">{user.role} · {user.branch.replace('Calle ', '')}</p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onLogout}
+          className="flex w-full min-h-[44px] items-center justify-center gap-2 rounded-2xl bg-roast/70 text-sm font-medium text-latte/90 transition-colors hover:bg-red-900/60 hover:text-white"
+        >
+          <LogOut className="h-4 w-4" /> Sign Out
+        </button>
+      </div>
+    </div>
+  );
+
   return (
-    <div className="min-h-[100dvh] bg-canvasLight text-textDark flex">
+    <div className="min-h-screen bg-canvasLight text-textDark flex">
       {/* Desktop Floating Dark-Roast Sidebar */}
-      <aside className="hidden lg:block w-[276px] shrink-0 p-4 sticky top-0 h-[100dvh]">
-        <SidebarPanel
-          user={user}
-          navItems={navItems}
-          activeView={activeView}
-          onSelectView={onSelectView}
-          onLogout={onLogout}
-        />
+      <aside className="hidden lg:block w-[276px] shrink-0 p-4 sticky top-0 h-screen">
+        <SidebarBody />
       </aside>
 
       {/* Mobile Drawer */}
       {drawerOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex h-[100dvh]">
+        <div className="fixed inset-0 z-50 lg:hidden flex">
           <div className="fixed inset-0 bg-espresso/60 backdrop-blur-sm" onClick={() => setDrawerOpen(false)} />
-          <div className="relative z-10 h-[100dvh] w-[290px] max-w-[85vw] p-3 safe-pt safe-pb">
+          <div className="relative z-10 h-full w-[290px] max-w-[85vw] p-3 safe-pt safe-pb">
             <button
               type="button"
               onClick={() => setDrawerOpen(false)}
@@ -181,14 +133,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             >
               <X className="h-5 w-5" />
             </button>
-            <SidebarPanel
-              user={user}
-              navItems={navItems}
-              activeView={activeView}
-              onSelectView={onSelectView}
-              onLogout={onLogout}
-              onCloseDrawer={() => setDrawerOpen(false)}
-            />
+            <SidebarBody />
           </div>
         </div>
       )}
@@ -211,9 +156,9 @@ export const AppShell: React.FC<AppShellProps> = ({
                 <p className="truncate text-xs lg:text-sm text-roast/70">{pageSubtitle}</p>
               </div>
             </div>
-            <div className="hidden sm:flex items-center gap-2 text-xs font-semibold text-roast/80 whitespace-nowrap shrink-0">
-              <span className="font-mono text-espresso">{user.emp_id}</span>
-              <span className="text-stone-300" aria-hidden="true">·</span>
+            <div className="hidden sm:flex items-center gap-2 rounded-2xl bg-latte/70 border border-stone-200/80 px-3.5 py-2 text-xs font-semibold text-roast">
+              <span>{user.emp_id}</span>
+              <span className="h-1 w-1 rounded-full bg-caramel" />
               <span>{user.branch}</span>
             </div>
           </div>
@@ -228,12 +173,12 @@ export const AppShell: React.FC<AppShellProps> = ({
           )}
         </header>
 
-        <main className="flex-1 px-4 py-5 pb-32 lg:px-8 lg:pb-12">
+        <main className="flex-1 px-4 py-5 pb-28 lg:px-8 lg:pb-10">
           {children}
         </main>
       </div>
 
-      {/* Mobile Bottom Nav */}
+      {/* Mobile Bottom Nav (<=5 targets per ui-ux-pro-max) */}
       <nav aria-label="Mobile quick navigation" className="lg:hidden fixed inset-x-0 bottom-0 z-30 safe-pb px-3 pb-3">
         <div className="flex items-center justify-around rounded-3xl bg-espresso/95 backdrop-blur-xl border border-roast px-2 py-2 shadow-roast">
           {mobileTabs.map((item) => {
