@@ -726,7 +726,12 @@ export const FinanceHubView: React.FC<{ onOpenMonitor?: () => void }> = ({ onOpe
               Est. Net {fmtPeso(unprocessedCounts.estNet)}
             </p>
           </div>
-          <KpiIconBadge icon={Clock} tone="amber" />
+          <KpiIconBadge
+            icon={Clock}
+            tone="amber"
+            attention={unprocessedCounts.ready + unprocessedCounts.earlyOut > 0}
+            motion="tilt"
+          />
         </div>
         <div className="coffee-card p-3.5 sm:p-5 flex items-center justify-between gap-2.5 sm:gap-3">
           <div className="min-w-0">
@@ -740,7 +745,7 @@ export const FinanceHubView: React.FC<{ onOpenMonitor?: () => void }> = ({ onOpe
               {paidTimesheets.length} finalized shift{paidTimesheets.length === 1 ? '' : 's'}
             </p>
           </div>
-          <KpiIconBadge icon={CheckCircle2} tone="emerald" />
+          <KpiIconBadge icon={CheckCircle2} tone="emerald" motion="pop" />
         </div>
         <div className="coffee-card p-3.5 sm:p-5 flex items-center justify-between gap-2.5 sm:gap-3">
           <div className="min-w-0">
@@ -754,7 +759,7 @@ export const FinanceHubView: React.FC<{ onOpenMonitor?: () => void }> = ({ onOpe
               Distributed {fmtPeso(thirteenthReport.totals.totalDistributed)}
             </p>
           </div>
-          <KpiIconBadge icon={Gift} tone="caramel" />
+          <KpiIconBadge icon={Gift} tone="caramel" motion="wiggle" />
         </div>
         <div className="coffee-card p-3.5 sm:p-5 flex items-center justify-between gap-2.5 sm:gap-3">
           <div className="min-w-0">
@@ -765,7 +770,7 @@ export const FinanceHubView: React.FC<{ onOpenMonitor?: () => void }> = ({ onOpe
               {fmtPeso(totalPerDiem)}
             </p>
           </div>
-          <KpiIconBadge icon={MapPin} tone="orange" />
+          <KpiIconBadge icon={MapPin} tone="orange" motion="lift" />
         </div>
       </div>
 

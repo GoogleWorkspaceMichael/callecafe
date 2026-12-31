@@ -208,28 +208,38 @@ export const HrHubView: React.FC<{ onOpenMonitor?: () => void }> = ({ onOpenMoni
             <p className="mt-1 font-heading text-2xl sm:text-3xl font-black tabular-nums">{staff.length}</p>
             <p className="mt-0.5 text-[11px] text-roast/65 tabular-nums truncate">{silEligibleCount} DOLE SIL Eligible (1+ yr)</p>
           </div>
-          <KpiIconBadge icon={Users} tone="caramel" />
+          <KpiIconBadge icon={Users} tone="caramel" motion="lift" />
         </div>
         <div className="coffee-card p-3.5 sm:p-5 flex items-center justify-between gap-2.5 sm:gap-3">
           <div className="min-w-0">
             <p className="text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-roast/60 truncate">Active Staff</p>
             <p className="mt-1 font-heading text-2xl sm:text-3xl font-black text-emerald-700 tabular-nums">{staff.length - suspendedCount}</p>
           </div>
-          <KpiIconBadge icon={CheckCircle2} tone="emerald" />
+          <KpiIconBadge icon={CheckCircle2} tone="emerald" motion="pop" />
         </div>
         <div className="coffee-card p-3.5 sm:p-5 flex items-center justify-between gap-2.5 sm:gap-3">
           <div className="min-w-0">
             <p className="text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-roast/60 truncate">Suspended (3+ Strikes)</p>
             <p className="mt-1 font-heading text-2xl sm:text-3xl font-black text-red-600 tabular-nums">{suspendedCount}</p>
           </div>
-          <KpiIconBadge icon={AlertTriangle} tone={suspendedCount > 0 ? 'rose' : 'amber'} />
+          <KpiIconBadge
+            icon={AlertTriangle}
+            tone={suspendedCount > 0 ? 'rose' : 'amber'}
+            attention={suspendedCount > 0}
+            motion={suspendedCount > 0 ? 'wiggle' : 'pop'}
+          />
         </div>
         <div className="coffee-card p-3.5 sm:p-5 flex items-center justify-between gap-2.5 sm:gap-3">
           <div className="min-w-0">
             <p className="text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-roast/60 truncate">Locked / Leaves</p>
             <p className="mt-1 font-heading text-2xl sm:text-3xl font-black tabular-nums">{lockedCount} / {leaves.length}</p>
           </div>
-          <KpiIconBadge icon={Lock} tone="amber" />
+          <KpiIconBadge
+            icon={Lock}
+            tone="amber"
+            attention={lockedCount > 0}
+            motion="tilt"
+          />
         </div>
       </div>
 

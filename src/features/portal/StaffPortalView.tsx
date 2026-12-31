@@ -1203,28 +1203,38 @@ export const StaffPortalView: React.FC<StaffPortalViewProps> = ({ openGovIdsSign
               </p>
             )}
           </div>
-          <KpiIconBadge icon={CalendarPlus} tone="emerald" />
+          <KpiIconBadge icon={CalendarPlus} tone="emerald" motion="pop" />
         </div>
         <div className="coffee-card p-3.5 sm:p-5 flex items-center justify-between gap-2.5 sm:gap-3">
           <div className="min-w-0">
             <p className="text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-roast/60 truncate">Monthly Strikes</p>
             <p className={`mt-1 font-heading text-2xl sm:text-3xl font-black tabular-nums ${user.strikes >= 2 ? 'text-red-600' : 'text-espresso'}`}>{user.strikes} / 3</p>
           </div>
-          <KpiIconBadge icon={Clock} tone={user.strikes >= 1 ? 'rose' : 'amber'} />
+          <KpiIconBadge
+            icon={Clock}
+            tone={user.strikes >= 1 ? 'rose' : 'amber'}
+            attention={user.strikes >= 2}
+            motion={user.strikes >= 2 ? 'wiggle' : 'tilt'}
+          />
         </div>
         <div className="coffee-card p-3.5 sm:p-5 flex items-center justify-between gap-2.5 sm:gap-3">
           <div className="min-w-0">
             <p className="text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-roast/60 truncate">Hustle Badges</p>
             <p className="mt-1 font-heading text-2xl sm:text-3xl font-black tabular-nums">{user.hustle_badges}</p>
           </div>
-          <KpiIconBadge icon={Flame} tone="orange" />
+          <KpiIconBadge icon={Flame} tone="orange" motion="lift" />
         </div>
         <div className="coffee-card p-3.5 sm:p-5 flex items-center justify-between gap-2.5 sm:gap-3">
           <div className="min-w-0">
             <p className="text-[11px] sm:text-xs font-semibold uppercase tracking-wider text-roast/60 truncate">Unread Memos</p>
             <p className="mt-1 font-heading text-2xl sm:text-3xl font-black tabular-nums">{unreadMemos}</p>
           </div>
-          <KpiIconBadge icon={Bell} tone="caramel" />
+          <KpiIconBadge
+            icon={Bell}
+            tone="caramel"
+            attention={unreadMemos > 0}
+            motion="wiggle"
+          />
         </div>
       </div>
 

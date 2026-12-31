@@ -420,7 +420,7 @@ export const OwnerOverviewView: React.FC<OwnerOverviewViewProps> = ({
               Gross {formatPhp(summary.grossPayroll)} · Unpaid {formatPhp(summary.unpaidPayroll)}
             </p>
           </div>
-          <KpiIconBadge icon={Banknote} tone="emerald" />
+          <KpiIconBadge icon={Banknote} tone="emerald" motion="lift" />
         </div>
 
         <div className="coffee-card p-3.5 sm:p-5 flex items-start justify-between gap-2.5 sm:gap-3">
@@ -434,7 +434,12 @@ export const OwnerOverviewView: React.FC<OwnerOverviewViewProps> = ({
               {summary.onDutyCount} active · {summary.onBreakCount} on break
             </p>
           </div>
-          <KpiIconBadge icon={UserCheck} tone="caramel" />
+          <KpiIconBadge
+            icon={UserCheck}
+            tone="caramel"
+            live={summary.onDutyCount + summary.onBreakCount > 0}
+            motion="pop"
+          />
         </div>
 
         <div className="coffee-card p-3.5 sm:p-5 flex items-start justify-between gap-2.5 sm:gap-3">
@@ -447,7 +452,12 @@ export const OwnerOverviewView: React.FC<OwnerOverviewViewProps> = ({
               {pendingLeaves.length} pending leave {pendingLeaves.length === 1 ? 'request' : 'requests'}
             </p>
           </div>
-          <KpiIconBadge icon={CalendarOff} tone="blue" />
+          <KpiIconBadge
+            icon={CalendarOff}
+            tone="blue"
+            attention={pendingLeaves.length > 0}
+            motion="tilt"
+          />
         </div>
 
         <div className="coffee-card p-3.5 sm:p-5 flex items-start justify-between gap-2.5 sm:gap-3">
@@ -465,6 +475,8 @@ export const OwnerOverviewView: React.FC<OwnerOverviewViewProps> = ({
           <KpiIconBadge
             icon={summary.statutoryHoldCount > 0 ? AlertTriangle : ShieldCheck}
             tone={summary.statutoryHoldCount > 0 ? 'rose' : 'slate'}
+            attention={summary.statutoryHoldCount > 0}
+            motion={summary.statutoryHoldCount > 0 ? 'wiggle' : 'pop'}
           />
         </div>
       </div>

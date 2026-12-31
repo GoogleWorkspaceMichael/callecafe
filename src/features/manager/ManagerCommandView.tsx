@@ -1378,7 +1378,7 @@ export const ManagerCommandView: React.FC<ManagerCommandViewProps> = ({ onOpenAp
                 {loc.region_code} · {loc.cluster_zone} · ₱{loc.base_rate.toFixed(2)}/hr
               </p>
             </div>
-            <KpiIconBadge icon={MapPin} tone="caramel" />
+            <KpiIconBadge icon={MapPin} tone="caramel" motion="lift" />
           </div>
           <div className="coffee-card p-5 flex items-start justify-between gap-3">
             <div className="min-w-0">
@@ -1391,7 +1391,7 @@ export const ManagerCommandView: React.FC<ManagerCommandViewProps> = ({ onOpenAp
                 <span>{startAutoMode.reason}</span>
               </p>
             </div>
-            <KpiIconBadge icon={CalendarClock} tone="amber" />
+            <KpiIconBadge icon={CalendarClock} tone="amber" motion="tilt" />
           </div>
           <div className="coffee-card p-5 flex items-start justify-between gap-3">
             <div className="min-w-0">
@@ -1400,7 +1400,7 @@ export const ManagerCommandView: React.FC<ManagerCommandViewProps> = ({ onOpenAp
                 {gatekeeperService.evaluate(loc, loc.open_time ?? '06:00', loc.close_time ?? '15:00').reason}
               </p>
             </div>
-            <KpiIconBadge icon={ShieldCheck} tone="emerald" />
+            <KpiIconBadge icon={ShieldCheck} tone="emerald" motion="pop" />
           </div>
         </div>
       )}

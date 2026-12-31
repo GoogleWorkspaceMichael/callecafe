@@ -587,7 +587,12 @@ export const LogisticsView: React.FC = () => {
               {criticalAlerts.length === 0 ? 'All tracked supplies healthy' : 'Estimated 1 day or less left'}
             </p>
           </div>
-          <KpiIconBadge icon={AlertTriangle} tone={criticalAlerts.length > 0 ? 'rose' : 'emerald'} />
+          <KpiIconBadge
+            icon={AlertTriangle}
+            tone={criticalAlerts.length > 0 ? 'rose' : 'emerald'}
+            attention={criticalAlerts.length > 0}
+            motion={criticalAlerts.length > 0 ? 'wiggle' : 'pop'}
+          />
         </div>
 
         <div className="coffee-card p-3.5 sm:p-5 flex items-center justify-between gap-2.5 sm:gap-3">
@@ -596,7 +601,12 @@ export const LogisticsView: React.FC = () => {
             <p className="mt-1 font-heading text-2xl sm:text-3xl font-black tabular-nums text-amber-800">{stageCounts.to_ship}</p>
             <p className="mt-0.5 text-[11px] text-roast/65 truncate">Waiting for dispatch</p>
           </div>
-          <KpiIconBadge icon={Package} tone="amber" />
+          <KpiIconBadge
+            icon={Package}
+            tone="amber"
+            attention={stageCounts.to_ship > 0}
+            motion="lift"
+          />
         </div>
 
         <div className="coffee-card p-3.5 sm:p-5 flex items-center justify-between gap-2.5 sm:gap-3">
@@ -607,7 +617,12 @@ export const LogisticsView: React.FC = () => {
             </p>
             <p className="mt-0.5 text-[11px] text-roast/65 truncate">En route &amp; awaiting receipt check</p>
           </div>
-          <KpiIconBadge icon={Truck} tone="blue" />
+          <KpiIconBadge
+            icon={Truck}
+            tone="blue"
+            live={stageCounts.to_receive > 0}
+            motion="drive"
+          />
         </div>
 
         <div className="coffee-card p-3.5 sm:p-5 flex items-center justify-between gap-2.5 sm:gap-3">
@@ -618,7 +633,12 @@ export const LogisticsView: React.FC = () => {
             </p>
             <p className="mt-0.5 text-[11px] text-roast/65 truncate">2× surge or freshness watch</p>
           </div>
-          <KpiIconBadge icon={TrendingUp} tone="orange" />
+          <KpiIconBadge
+            icon={TrendingUp}
+            tone="orange"
+            attention={surgeOrSpoilageCount > 0}
+            motion="lift"
+          />
         </div>
       </div>
 

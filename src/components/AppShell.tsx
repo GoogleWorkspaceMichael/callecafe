@@ -12,6 +12,20 @@ export interface NavItem {
   badge?: number;
 }
 
+const NAV_MOTION_MAP: Record<string, string> = {
+  owner: 'crown',
+  portal: 'pop',
+  birthdays: 'wiggle',
+  manager: 'tilt',
+  hr: 'lift',
+  finance: 'tilt',
+  logistics: 'drive',
+  approvals: 'pop',
+  recipes: 'tilt',
+  monitor: 'blip',
+  kiosk: 'pop'
+};
+
 interface AppShellProps {
   user: SessionUser;
   navItems: NavItem[];
@@ -100,26 +114,48 @@ const SidebarPanel: React.FC<SidebarPanelProps> = ({
         {navItems.map((item) => {
           const Icon = item.icon;
           const active = item.id === activeView;
+          const motionKey = NAV_MOTION_MAP[item.id] ?? 'pop';
+          const isLiveMonitor = item.id === 'monitor';
           return (
             <button
               key={item.id}
               type="button"
               onClick={() => onSelectView(item.id)}
-              className={`flex w-full min-h-[44px] items-center justify-between rounded-2xl px-3.5 py-2.5 text-sm font-medium transition-colors duration-150 touch-manipulation ${
+              className={`group flex w-full min-h-[44px] items-center justify-between rounded-2xl px-3.5 py-2.5 text-sm font-medium transition-colors duration-150 touch-manipulation ${
                 active
                   ? 'bg-caramel text-white shadow-sm'
                   : 'text-latte/80 hover:bg-roast/80 hover:text-latte'
               }`}
             >
               <span className="flex items-center gap-3 min-w-0">
-                <Icon className="h-4 w-4 shrink-0" />
+                <Icon
+                  className={`h-4 w-4 shrink-0 nav-icon-motion nav-motion-${motionKey} ${
+                    active ? `nav-active-${motionKey}` : ''
+                  }`}
+                />
                 <span className="truncate whitespace-nowrap">{item.label}</span>
               </span>
-              {Boolean(item.badge) && (
-                <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums shrink-0 ${active ? 'bg-espresso text-latte' : 'bg-caramel/25 text-caramel'}`}>
-                  {item.badge}
-                </span>
-              )}
+              <span className="flex items-center gap-1.5 shrink-0">
+                {isLiveMonitor && !item.badge && (
+                  <span className="relative flex h-2 w-2" aria-label="Live monitoring">
+                    <span
+                      className={`calle-live-ping absolute inline-flex h-full w-full rounded-full ${
+                        active ? 'bg-white' : 'bg-emerald-400'
+                      }`}
+                    />
+                    <span
+                      className={`relative inline-flex h-2 w-2 rounded-full ${
+                        active ? 'bg-white' : 'bg-emerald-400'
+                      }`}
+                    />
+                  </span>
+                )}
+                {Boolean(item.badge) && (
+                  <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums shrink-0 ${active ? 'bg-espresso text-latte' : 'bg-caramel/25 text-caramel'}`}>
+                    {item.badge}
+                  </span>
+                )}
+              </span>
             </button>
           );
         })}
@@ -131,14 +167,14 @@ const SidebarPanel: React.FC<SidebarPanelProps> = ({
           onClick={() => onSelectView('profile')}
           aria-label="Open My Profile, Company ID, and Kiosk QR"
           aria-current={isProfileActive ? 'page' : undefined}
-          className={`flex w-full items-center gap-3 rounded-2xl p-2 text-left transition-colors ${
+          className={`group flex w-full items-center gap-3 rounded-2xl p-2 text-left transition-colors ${
             isProfileActive
               ? 'bg-caramel/20 ring-1 ring-caramel text-latte'
               : 'hover:bg-roast/80 text-latte'
           }`}
         >
           <div
-            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl font-heading font-bold ${
+            className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl font-heading font-bold transition-transform duration-200 group-hover:scale-105 ${
               isProfileActive ? 'bg-caramel text-white' : 'bg-roast text-caramel'
             }`}
           >
@@ -150,14 +186,14 @@ const SidebarPanel: React.FC<SidebarPanelProps> = ({
               {user.role} · My Profile &amp; ID
             </p>
           </div>
-          <ChevronRight className={`h-4 w-4 shrink-0 ${isProfileActive ? 'text-caramel' : 'text-latte/45'}`} />
+          <ChevronRight className={`h-4 w-4 shrink-0 transition-transform duration-200 group-hover:translate-x-0.5 ${isProfileActive ? 'text-caramel' : 'text-latte/45'}`} />
         </button>
         <button
           type="button"
           onClick={onLogout}
-          className="flex w-full min-h-[44px] items-center justify-center gap-2 rounded-2xl bg-roast/70 text-sm font-medium text-latte/90 transition-colors hover:bg-red-900/60 hover:text-white whitespace-nowrap"
+          className="group flex w-full min-h-[44px] items-center justify-center gap-2 rounded-2xl bg-roast/70 text-sm font-medium text-latte/90 transition-colors hover:bg-red-900/60 hover:text-white whitespace-nowrap"
         >
-          <LogOut className="h-4 w-4" /> Sign Out
+          <LogOut className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-0.5" /> Sign Out
         </button>
       </div>
     </div>
