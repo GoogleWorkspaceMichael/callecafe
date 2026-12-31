@@ -3,6 +3,9 @@ import React, { useId } from 'react';
 interface CalleCafeLogoProps {
   variant?: 'mark' | 'hero' | 'loader';
   tone?: 'light' | 'dark';
+  static?: boolean;
+  compact?: boolean;
+  sizeClass?: string;
   className?: string;
 }
 
@@ -11,6 +14,9 @@ const SCRIPT_TEXT = 'Calle Cafe';
 export const CalleCafeLogo: React.FC<CalleCafeLogoProps> = ({
   variant = 'mark',
   tone = 'light',
+  static: isStatic = false,
+  compact = false,
+  sizeClass,
   className = ''
 }) => {
   const uid = useId().replace(/:/g, '');
@@ -29,11 +35,15 @@ export const CalleCafeLogo: React.FC<CalleCafeLogoProps> = ({
 
   const isLoader = variant === 'loader';
   const isHero = variant === 'hero';
-  const svgClass = isLoader
-    ? 'h-28 w-36'
-    : isHero
-      ? 'h-24 w-32 sm:h-28 sm:w-36'
-      : 'h-11 w-14 shrink-0';
+  const svgClass =
+    sizeClass ??
+    (isLoader
+      ? 'h-28 w-36'
+      : isHero
+        ? compact
+          ? 'h-12 w-[62px] sm:h-16 sm:w-[84px] shrink-0'
+          : 'h-24 w-32 sm:h-28 sm:w-36'
+        : 'h-11 w-14 shrink-0');
 
   const CupEmblem = (
     <svg
@@ -76,7 +86,7 @@ export const CalleCafeLogo: React.FC<CalleCafeLogoProps> = ({
 
       {/* Stirring crema arcs clipped cleanly inside the coffee pool */}
       <g clipPath={`url(#${clipId})`}>
-        <g className={isLoader ? 'calle-swirl-fast' : 'calle-swirl'}>
+        <g className={isStatic ? undefined : isLoader ? 'calle-swirl-fast' : 'calle-swirl'}>
           <path
             d="M36 53 C44 33 71 25 90 36"
             stroke={swirlColor}
@@ -115,12 +125,12 @@ export const CalleCafeLogo: React.FC<CalleCafeLogoProps> = ({
           strokeWidth="1.6"
           strokeOpacity="0.65"
           fill="none"
-          className="calle-pin-ripple"
+          className={isStatic ? undefined : 'calle-pin-ripple'}
         />
       </g>
 
       {/* Center pointing location pin — hollow teardrop + inner ring */}
-      <g className="calle-pin-point">
+      <g className={isStatic ? undefined : 'calle-pin-point'}>
         <path
           d="M68 35 C56.4 35 47 44.3 47 55.7 C47 68.1 61.5 79.1 66.2 82.8 C67.3 83.6 68.7 83.6 69.8 82.8 C74.5 79.1 89 68.1 89 55.7 C89 44.3 79.6 35 68 35 Z"
           stroke={pinColor}
@@ -138,19 +148,20 @@ export const CalleCafeLogo: React.FC<CalleCafeLogoProps> = ({
     return <span className={`inline-flex items-center justify-center ${className}`}>{CupEmblem}</span>;
   }
 
-  return (
-    <div className={`inline-flex flex-col items-start sm:items-center text-left sm:text-center ${className}`}>
-      {CupEmblem}
-      <div
-        className="mt-1 select-none leading-[1.02] tracking-normal"
-        style={{
-          fontFamily: "'Allura', 'Brush Script MT', 'Snell Roundhand', cursive",
-          fontSize: 'clamp(2.35rem, 5vw, 3.15rem)',
-          color: wordmarkColor
-        }}
-        aria-label={SCRIPT_TEXT}
-      >
-        {SCRIPT_TEXT.split('').map((char, idx) => (
+  const wordmark = (
+    <div
+      className={compact ? 'select-none leading-[0.98] tracking-normal' : 'mt-1 select-none leading-[1.02] tracking-normal'}
+      style={{
+        fontFamily: "'Allura', 'Brush Script MT', 'Snell Roundhand', cursive",
+        fontSize: compact ? 'clamp(1.95rem, 6vw, 2.75rem)' : 'clamp(2.35rem, 5vw, 3.15rem)',
+        color: wordmarkColor
+      }}
+      aria-label={SCRIPT_TEXT}
+    >
+      {isStatic ? (
+        SCRIPT_TEXT
+      ) : (
+        SCRIPT_TEXT.split('').map((char, idx) => (
           <span
             key={`${char}-${idx}`}
             aria-hidden="true"
@@ -162,14 +173,41 @@ export const CalleCafeLogo: React.FC<CalleCafeLogoProps> = ({
           >
             {char === ' ' ? '\u00A0' : char}
           </span>
-        ))}
+        ))
+      )}
+    </div>
+  );
+
+  const subtitle = (
+    <p
+      className={
+        compact
+          ? 'mt-0.5 text-[10px] sm:text-[11px] font-medium tracking-[0.14em] uppercase'
+          : 'mt-0.5 text-[11px] sm:text-xs font-medium tracking-[0.14em] uppercase'
+      }
+      style={{ color: subColor }}
+    >
+      by Don Gabriel Corporation
+    </p>
+  );
+
+  if (compact) {
+    return (
+      <div className={`inline-flex flex-row sm:flex-col items-center gap-2.5 sm:gap-1 text-left sm:text-center ${className}`}>
+        {CupEmblem}
+        <div className="flex flex-col items-start sm:items-center">
+          {wordmark}
+          {subtitle}
+        </div>
       </div>
-      <p
-        className="mt-0.5 text-[11px] sm:text-xs font-medium tracking-[0.14em] uppercase"
-        style={{ color: subColor }}
-      >
-        by Don Gabriel Corporation
-      </p>
+    );
+  }
+
+  return (
+    <div className={`inline-flex flex-col items-start sm:items-center text-left sm:text-center ${className}`}>
+      {CupEmblem}
+      {wordmark}
+      {subtitle}
     </div>
   );
 };

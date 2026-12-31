@@ -30,14 +30,48 @@ export function formatPagIbigInput(raw: string): string {
   return `${digits.slice(0, 4)}-${digits.slice(4, 8)}-${digits.slice(8)}`;
 }
 
+export function formatTinInput(raw: string): string {
+  const digits = raw.replace(/\D/g, '').slice(0, 12);
+  if (digits.length <= 3) return digits;
+  if (digits.length <= 6) return `${digits.slice(0, 3)}-${digits.slice(3)}`;
+  if (digits.length <= 9) return `${digits.slice(0, 3)}-${digits.slice(3, 6)}-${digits.slice(6)}`;
+  return `${digits.slice(0, 3)}-${digits.slice(3, 6)}-${digits.slice(6, 9)}-${digits.slice(9)}`;
+}
+
+export function isValidSssNumber(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  return raw.replace(/\D/g, '').length === 10;
+}
+
+export function isValidPhilHealthNumber(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  return raw.replace(/\D/g, '').length === 12;
+}
+
+export function isValidPagIbigNumber(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  return raw.replace(/\D/g, '').length === 12;
+}
+
+/**
+ * Philippine BIR TIN is 9 digits (XXX-XXX-XXX) or 12 digits with 3-digit branch code (XXX-XXX-XXX-XXX).
+ */
+export function isValidTinNumber(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  const len = raw.replace(/\D/g, '').length;
+  return len === 9 || len === 12;
+}
+
 export function countStatutoryIds(staff: {
   sss_number?: string | null;
   philhealth_number?: string | null;
   pagibig_number?: string | null;
+  tin_number?: string | null;
 }): number {
   let count = 0;
-  if (staff.sss_number?.trim()) count++;
-  if (staff.philhealth_number?.trim()) count++;
-  if (staff.pagibig_number?.trim()) count++;
+  if (isValidSssNumber(staff.sss_number)) count++;
+  if (isValidPhilHealthNumber(staff.philhealth_number)) count++;
+  if (isValidPagIbigNumber(staff.pagibig_number)) count++;
+  if (isValidTinNumber(staff.tin_number)) count++;
   return count;
 }

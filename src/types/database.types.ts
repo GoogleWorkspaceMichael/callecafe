@@ -19,6 +19,7 @@ export interface Location {
   latitude?: number | null;
   longitude?: number | null;
   geofence_radius_m?: number | null;
+  allowed_wifi_ips?: string[] | null;
   status: 'Active' | 'Inactive';
 }
 
@@ -37,6 +38,9 @@ export interface BranchShiftTemplate {
 export interface Staff {
   emp_id: string;
   name: string; // Stored encrypted (ENC-...)
+  first_name?: string | null; // Stored encrypted (ENC-...) or plain
+  middle_name?: string | null; // Stored encrypted (ENC-...) or plain
+  last_name?: string | null; // Stored encrypted (ENC-...) or plain
   role: string;
   secondary_roles: string[];
   branch: string;
@@ -49,9 +53,22 @@ export interface Staff {
   manager_id: string | null;
   restriction: string; // Weekly mandatory rest day, e.g. 'Sunday' or 'None'
   hire_date: string | null;
+  birthdate?: string | null; // YYYY-MM-DD (Month & Day used for monthly celebrants)
+  contact_number?: string | null; // Stored encrypted (ENC-...)
+  personal_email?: string | null; // Stored encrypted (ENC-...)
+  emergency_contact_name?: string | null;
+  emergency_contact_relation?: string | null;
+  emergency_contact_phone?: string | null; // Stored encrypted (ENC-...)
+  statutory_grace_started_at?: string | null; // YYYY-MM-DD for 30-day statutory ID rule
+  sss_number?: string | null;
+  philhealth_number?: string | null;
+  pagibig_number?: string | null;
+  tin_number?: string | null;
   auth_user_id?: string | null;
   /** Demo mode only. Live passwords live in Supabase Auth, never on this row. */
   password_hash?: string;
+  /** Demo mode only. Live owner PIN lives in server env / staff_secrets. */
+  owner_pin_hash?: string | null;
   reference_photo: string | null;
   security_question: string | null;
   /** Demo mode only. Live answer hashes live in staff_secrets. */
@@ -138,10 +155,10 @@ export interface Holiday {
 export interface LeaveRequest {
   id: string;
   emp_id: string;
-  type: 'Sick' | 'Vacation' | 'Unplanned' | 'Emergency' | 'Flexi-Shift';
+  type: 'Sick' | 'Vacation' | 'Unplanned' | 'Emergency' | 'Flexi-Shift' | 'Schedule Request';
   start_date: string;
   end_date: string;
-  duration: 'Full' | 'Half';
+  duration: 'Full' | 'Half' | 'Morning' | 'Mid' | 'Closing' | 'Overnight' | 'Rest Day';
   reason: string;
   status: 'Pending' | 'Approved' | 'Rejected' | 'Pending Med Cert';
   hr_note: string | null;
@@ -175,11 +192,32 @@ export interface Grievance {
 export interface Memo {
   id: string;
   emp_id: string;
-  type: 'Verbal Warning' | 'Written Warning' | 'Notice of Suspension' | 'Shift Coverage' | 'General';
+  type:
+    | 'Verbal Warning'
+    | 'Written Warning'
+    | 'Notice of Suspension'
+    | 'Shift Coverage'
+    | 'General'
+    | 'Payslip Receipt';
   message: string;
   issued_by: string;
   status: 'Unread' | 'Acknowledged';
   created_at?: string;
+}
+
+export type SupplyCategory = 'Pastry' | 'Dairy' | 'Syrup' | 'Beans' | 'Packaging' | 'Cleaning' | 'Equipment';
+
+export interface SupplyLineItem {
+  id: string;
+  name: string;
+  flavor?: string | null;
+  category: SupplyCategory;
+  unit: string;
+  requested_qty: number;
+  received_qty: number | null;
+  tray_count?: number | null;
+  pcs_per_tray?: number | null;
+  item_note?: string | null;
 }
 
 export interface SupplyRequest {
@@ -190,12 +228,21 @@ export interface SupplyRequest {
   reason: string;
   requested_by: string;
   branch: string;
-  req_type: 'Pastry' | 'Beans' | 'Dairy' | 'Packaging' | 'Cleaning' | 'Equipment';
+  req_type: SupplyCategory;
   status: 'Pending' | 'In Transit' | 'Delivered' | 'Verified';
   assigned_driver: string | null;
   verified_qty: number | null;
   verification_note: string | null;
   verified_by: string | null;
+  items?: SupplyLineItem[] | null;
+  surge_reason?: string | null;
+  delivery_photo?: string | null;
+  dispatched_at?: string | null;
+  dispatched_by?: string | null;
+  delivered_at?: string | null;
+  delivered_by?: string | null;
+  delivery_note?: string | null;
+  verified_at?: string | null;
   created_at?: string;
 }
 
@@ -226,6 +273,20 @@ export interface JobOrder {
   created_at?: string;
 }
 
+export interface RecipeVersionEntry {
+  version: string;
+  previous_version: string | null;
+  change_type: 'initial' | 'minor' | 'major';
+  what_changed: string;
+  why_changed: string;
+  diff_summary?: string[];
+  proposed_by: string;
+  proposed_by_name: string;
+  hr_approved_by?: string | null;
+  finance_approved_by?: string | null;
+  approved_at: string;
+}
+
 export interface Recipe {
   id: string;
   name: string;
@@ -233,6 +294,11 @@ export interface Recipe {
   ingredients: string;
   instructions: string;
   photo_b64: string | null;
+  yield_note?: string | null;
+  prep_time?: string | null;
+  serving_note?: string | null;
+  version?: string | null;
+  version_history?: RecipeVersionEntry[] | null;
   created_at?: string;
 }
 

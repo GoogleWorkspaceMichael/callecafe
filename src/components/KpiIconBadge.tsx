@@ -38,8 +38,8 @@ export const KpiIconBadge: React.FC<KpiIconBadgeProps> = ({
   size = 'md',
   className = ''
 }) => {
-  const dims = size === 'sm' ? 'h-9 w-9 rounded-xl' : 'h-11 w-11 rounded-2xl';
-  const iconDims = size === 'sm' ? 'h-4 w-4' : 'h-5 w-5';
+  const dims = size === 'sm' ? 'h-9 w-9 rounded-xl' : 'h-9 w-9 sm:h-11 sm:w-11 rounded-xl sm:rounded-2xl';
+  const iconDims = size === 'sm' ? 'h-4 w-4' : 'h-4 w-4 sm:h-5 sm:w-5';
 
   return (
     <span

@@ -20,6 +20,7 @@ const fromBase64 = (b64: string): string => {
  */
 export class CipherService implements ICryptoService {
   private readonly plainCache = new Map<string, string>();
+  private refreshInFlight: Promise<string | null> | null = null;
 
   constructor(
     private readonly secretKey: string,
@@ -82,32 +83,81 @@ export class CipherService implements ICryptoService {
       .join('');
   }
 
-  private async getAuthHeaders(): Promise<Record<string, string>> {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (this.remote) {
+  /**
+   * Returns a non-expired Supabase access token, transparently refreshing once if expired
+   * or expiring within 30 seconds. Deduplicates concurrent refresh calls.
+   */
+  public async getValidAccessToken(forceRefresh = false): Promise<string | null> {
+    if (!this.remote) return null;
+    if (!forceRefresh) {
       const { data } = await this.remote.auth.getSession();
-      const token = data.session?.access_token;
-      if (token) headers.Authorization = `Bearer ${token}`;
+      const session = data.session;
+      if (session?.access_token) {
+        const expiresAtMs = typeof session.expires_at === 'number' ? session.expires_at * 1000 : 0;
+        if (!expiresAtMs || expiresAtMs > Date.now() + 30_000) {
+          return session.access_token;
+        }
+      } else {
+        return null;
+      }
     }
-    return headers;
+
+    if (!this.refreshInFlight) {
+      this.refreshInFlight = this.remote.auth
+        .refreshSession()
+        .then(({ data, error }) => {
+          if (error || !data.session?.access_token) return null;
+          return data.session.access_token;
+        })
+        .catch(() => null)
+        .finally(() => {
+          this.refreshInFlight = null;
+        });
+    }
+    return this.refreshInFlight;
   }
 
   private async postJson<T>(url: string, body: Record<string, unknown>, authenticated: boolean): Promise<{ ok: boolean; status: number; data: T }> {
-    const headers = authenticated
-      ? await this.getAuthHeaders()
-      : { 'Content-Type': 'application/json' };
-    const response = await fetch(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body)
-    });
-    let payload: unknown = {};
-    try {
-      payload = await response.json();
-    } catch {
-      payload = {};
+    const send = async (token: string | null): Promise<{ ok: boolean; status: number; data: T }> => {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (authenticated && token) {
+        headers.Authorization = `Bearer ${token}`;
+      }
+      const response = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body)
+      });
+      let payload: unknown = {};
+      try {
+        payload = await response.json();
+      } catch {
+        payload = {};
+      }
+      return { ok: response.ok, status: response.status, data: payload as T };
+    };
+
+    if (!authenticated) {
+      return send(null);
     }
-    return { ok: response.ok, status: response.status, data: payload as T };
+
+    const token = await this.getValidAccessToken(false);
+    if (!token && this.remote) {
+      return {
+        ok: false,
+        status: 401,
+        data: { error: 'Unauthorized: Invalid or expired session.' } as T
+      };
+    }
+
+    const first = await send(token);
+    if (first.status === 401 && this.remote) {
+      const freshToken = await this.getValidAccessToken(true);
+      if (freshToken && freshToken !== token) {
+        return send(freshToken);
+      }
+    }
+    return first;
   }
 
   public async checkFirstTimeStatus(empId: string): Promise<{ status: 'NEEDS_SETUP' | 'READY' | 'LOCKED' | 'NOT_FOUND' | 'ERROR'; emp_id?: string; error?: string }> {
@@ -127,6 +177,16 @@ export class CipherService implements ICryptoService {
     password: string;
     question: string;
     answer: string;
+    contact_number?: string;
+    personal_email?: string;
+    birthdate?: string;
+    emergency_contact_name?: string;
+    emergency_contact_relation?: string;
+    emergency_contact_phone?: string;
+    sss_number?: string | null;
+    philhealth_number?: string | null;
+    pagibig_number?: string | null;
+    tin_number?: string | null;
   }): Promise<{ emp_id: string; email: string }> {
     const res = await this.postJson<{ emp_id?: string; email?: string; error?: string }>(
       '/api/auth/claim-account',
@@ -137,6 +197,42 @@ export class CipherService implements ICryptoService {
       throw new Error(res.data?.error ?? 'Could not activate account.');
     }
     return { emp_id: res.data.emp_id, email: res.data.email };
+  }
+
+  public async loginWithOwnerPin(pin: string): Promise<{
+    ok: boolean;
+    emp_id?: string;
+    email?: string;
+    access_token?: string;
+    refresh_token?: string;
+    error?: string;
+  }> {
+    const res = await this.postJson<{
+      ok?: boolean;
+      emp_id?: string;
+      email?: string;
+      access_token?: string;
+      refresh_token?: string;
+      error?: string;
+    }>('/api/auth/owner-pin', { pin }, false);
+    return {
+      ok: Boolean(res.ok && res.data?.ok),
+      emp_id: res.data?.emp_id,
+      email: res.data?.email,
+      access_token: res.data?.access_token,
+      refresh_token: res.data?.refresh_token,
+      error: res.data?.error ?? (res.ok ? undefined : 'Invalid Owner PIN.')
+    };
+  }
+
+  public async updateOwnerPin(currentPin: string, newPin: string): Promise<{ ok: boolean; error?: string }> {
+    if (!this.remote) throw new Error('Supabase session required.');
+    const res = await this.postJson<{ ok?: boolean; error?: string }>(
+      '/api/auth/owner-pin/update',
+      { current_pin: currentPin, new_pin: newPin },
+      true
+    );
+    return { ok: Boolean(res.ok && res.data?.ok), error: res.data?.error };
   }
 
   public async lookupRecoveryQuestion(empId: string): Promise<
@@ -197,11 +293,46 @@ export class CipherService implements ICryptoService {
     if (!res.ok) throw new Error(res.data?.error ?? 'Could not save reference photo.');
   }
 
-  public async completeSecuritySetup(question: string, answer: string): Promise<void> {
+  public async updatePersonalProfile(input: {
+    birthdate?: string | null;
+    contact_number?: string | null;
+    personal_email?: string | null;
+    emergency_contact_name?: string | null;
+    emergency_contact_relation?: string | null;
+    emergency_contact_phone?: string | null;
+  }): Promise<{ ok: boolean; error?: string }> {
+    if (!this.remote) throw new Error('Supabase session required.');
+    const res = await this.postJson<{ ok?: boolean; error?: string }>(
+      '/api/profile/update-personal',
+      input,
+      true
+    );
+    return {
+      ok: Boolean(res.ok && res.data?.ok),
+      error: res.data?.error ?? (res.ok ? undefined : 'Could not update personal details.')
+    };
+  }
+
+  public async completeSecuritySetup(
+    question: string,
+    answer: string,
+    profile?: {
+      contact_number?: string;
+      personal_email?: string;
+      birthdate?: string;
+      emergency_contact_name?: string;
+      emergency_contact_relation?: string;
+      emergency_contact_phone?: string;
+      sss_number?: string | null;
+      philhealth_number?: string | null;
+      pagibig_number?: string | null;
+      tin_number?: string | null;
+    }
+  ): Promise<void> {
     if (!this.remote) throw new Error('Supabase session required.');
     const res = await this.postJson<{ result?: string; error?: string }>(
       '/api/auth/complete-setup',
-      { question, answer },
+      { question, answer, ...profile },
       true
     );
     if (!res.ok) throw new Error(res.data?.error ?? 'Could not complete security setup.');
@@ -210,9 +341,18 @@ export class CipherService implements ICryptoService {
   public async provisionStaff(input: {
     emp_id: string;
     name: string;
+    first_name?: string | null;
+    middle_name?: string | null;
+    last_name?: string | null;
     role: string;
     branch: string;
     rate: number;
+    type?: 'Regular' | 'Part-Time';
+    restriction?: string;
+    sss_number?: string | null;
+    philhealth_number?: string | null;
+    pagibig_number?: string | null;
+    tin_number?: string | null;
   }): Promise<{ email: string; temporary_password: string }> {
     if (!this.remote) throw new Error('Supabase session required.');
     const res = await this.postJson<{ email?: string; temporary_password?: string; error?: string }>(
@@ -269,7 +409,9 @@ export class CipherService implements ICryptoService {
       true
     );
     if (!res.ok || typeof res.data?.result !== 'string') {
-      throw new Error(res.data?.error ?? 'Server crypto request failed.');
+      const err = new Error(res.data?.error ?? 'Server crypto request failed.') as Error & { status?: number };
+      err.status = res.status;
+      throw err;
     }
     return res.data.result;
   }

@@ -1,0 +1,6 @@
+{
+  "summary":  "Implementation plan to revert to the floating rounded crisp-white header with a viewport-capped scroll region so content never passes behind or above the header, and adapt all cards, KPI groupings, tables, and grids naturally across narrow foldables, mobile phones, unfolded foldables, tablets, and desktops.",
+  "updatedAt":  "2026-12-31T13:58:05.251203059Z",
+  "requestFeedback":  true,
+  "userFacing":  true
+}

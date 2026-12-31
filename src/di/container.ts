@@ -19,6 +19,29 @@ import { ContingencySolver } from '../domain/scheduling/ContingencySolver';
 import { GatekeeperService } from '../domain/attendance/GatekeeperService';
 import { DisciplinarySweeper } from '../domain/attendance/DisciplinarySweeper';
 import { ApprovalExecutorRegistry } from '../domain/approvals/ApprovalExecutorRegistry';
+import { parseSchedulePublishPayload, sanitizeShiftForPayload } from '../domain/approvals/ScheduleApprovalHelper';
+import {
+  EARLY_OUT_APPROVED_NOTE,
+  parseEarlyOutFullPayPayload,
+  parseShiftInvalidatePayload
+} from '../domain/attendance/ShiftLogHelper';
+import {
+  buildTimesheetFromUnprocessedRow,
+  classifyUnprocessedShiftLogs,
+  parsePayrollCutoffPayload
+} from '../domain/payroll/FinancePayrollHelper';
+import {
+  buildThirteenthMonthPayoutTimesheets,
+  parseThirteenthMonthPayoutPayload
+} from '../domain/payroll/ThirteenthMonthEngine';
+import {
+  applyPtoDeduction,
+  calculateLeavePtoDeduction
+} from '../domain/hr/TenurePtoEngine';
+import {
+  buildApprovedRecipePatch,
+  parseRecipeUpdatePayload
+} from '../domain/recipes/RecipeVersionEngine';
 import type { IDataReader, IDataWriter } from '../core/interfaces/IDataIO';
 import type {
   ApprovalRecord, BranchShiftTemplate, Delivery, Grievance, Holiday, JobOrder,
@@ -53,8 +76,10 @@ if (supabaseClient) {
 export const primaryOfflineWriter = new OfflineQueueDecorator(primaryWriter, 'calle_primary_offline_queue');
 export const auditOfflineWriter = new OfflineQueueDecorator(auditMirrorWriter, 'calle_audit_offline_queue');
 
-/** Composite Dual-Write Orchestrator — pure TypeScript (Supabase/Demo + AuditMirrorWriter). */
-export const dualWriter = new CompositeDataWriter([primaryOfflineWriter, auditOfflineWriter]);
+/** Composite Dual-Write Orchestrator — primary DB must succeed; audit mirror runs alongside. */
+export const dualWriter = new CompositeDataWriter([primaryOfflineWriter, auditOfflineWriter], {
+  requirePrimarySuccess: true
+});
 
 export const repos = {
   locations: new DataRepository<Location>('locations', primaryReader, dualWriter),
@@ -100,18 +125,185 @@ for (const actionType of APPROVAL_ACTIONS) {
           ot_hrs: Number(record.payload.ot_hrs ?? 0)
         });
       } else if (actionType === 'PAYROLL_CUTOFF') {
-        const list = await repos.timesheets.list();
-        for (const ts of list.filter((t) => !t.is_paid)) {
+        const [allTimesheets, allLogs, allStaff, allLocations, allShifts, allLeaves, allHolidays] =
+          await Promise.all([
+            repos.timesheets.list(),
+            repos.shiftLogs.list(),
+            repos.staff.list(),
+            repos.locations.list(),
+            repos.shifts.list(),
+            repos.leaves.list(),
+            repos.holidays.list()
+          ]);
+        const invalidatedKeys = new Set(
+          allLogs.filter((l) => l.is_invalidated).map((l) => `${l.emp_id}::${l.date}`)
+        );
+        const batch = parsePayrollCutoffPayload(record.payload);
+        const hasScopedBatch = Boolean(
+          batch && (batch.ready_log_ids.length > 0 || batch.unpaid_timesheet_ids.length > 0)
+        );
+        const scopedTsIds = new Set(batch?.unpaid_timesheet_ids ?? []);
+        const scopedLogIds = new Set(batch?.ready_log_ids ?? []);
+
+        // 1) Mark eligible unpaid Timesheets as paid
+        const existingTsKeys = new Set(allTimesheets.map((t) => `${t.emp_id}::${t.date}`));
+        for (const ts of allTimesheets) {
+          if (ts.is_paid) continue;
+          if (invalidatedKeys.has(`${ts.emp_id}::${ts.date}`)) continue;
+          if (hasScopedBatch && !scopedTsIds.has(ts.id)) continue;
           await repos.timesheets.update('id', ts.id, { is_paid: true });
         }
-      } else if (actionType === 'LEAVE_ACTION' && typeof record.payload.leave_id === 'string') {
-        await repos.leaves.update('id', record.payload.leave_id, {
-          status: (record.payload.status as LeaveRequest['status']) ?? 'Approved'
+
+        // 2) Materialize finalized paid Timesheets from completed ready ShiftLogs not yet in timesheets
+        const unprocessedRows = classifyUnprocessedShiftLogs({
+          shiftLogs: allLogs,
+          timesheets: allTimesheets,
+          staff: allStaff,
+          locations: allLocations,
+          shifts: allShifts,
+          leaves: allLeaves,
+          holidays: allHolidays,
+          decryptName: (raw) => cipherService.decryptName(raw),
+          payrollCalculator,
+          regionalWageResolver
         });
+
+        for (const row of unprocessedRows) {
+          if (!row.canCutoff) continue;
+          if (hasScopedBatch && !scopedLogIds.has(row.log.id)) continue;
+          const dayKey = `${row.empId}::${row.log.date}`;
+          if (invalidatedKeys.has(dayKey) || existingTsKeys.has(dayKey)) continue;
+          const nextTs = buildTimesheetFromUnprocessedRow(row);
+          if (nextTs) {
+            await repos.timesheets.insert(nextTs);
+            existingTsKeys.add(dayKey);
+          }
+        }
+      } else if (actionType === 'THIRTEENTH_MONTH_PAYOUT') {
+        const parsed = parseThirteenthMonthPayoutPayload(record.payload);
+        if (parsed) {
+          const [allStaff, existingTimesheets] = await Promise.all([
+            repos.staff.list(),
+            repos.timesheets.list()
+          ]);
+          const staffLookup = new Map(allStaff.map((s) => [s.emp_id, s]));
+          const existingIds = new Set(existingTimesheets.map((t) => t.id));
+          const payoutRows = buildThirteenthMonthPayoutTimesheets(parsed, record.id, staffLookup);
+          for (const row of payoutRows) {
+            if (existingIds.has(row.id)) continue;
+            await repos.timesheets.insert(row);
+            existingIds.add(row.id);
+          }
+        }
+      } else if (actionType === 'SHIFT_INVALIDATE') {
+        const parsed = parseShiftInvalidatePayload(record.payload);
+        if (parsed) {
+          const note = `INVALIDATED: ${parsed.reason || 'Tagged invalid by HR'}`;
+          await repos.shiftLogs.update('id', parsed.shift_log_id, {
+            is_invalidated: true,
+            hr_note: note
+          });
+          // Exclude any unpaid timesheet for that invalidated employee/day from payroll
+          const allTs = await repos.timesheets.list();
+          const matchingUnpaid = allTs.filter(
+            (t) => t.emp_id === parsed.emp_id && t.date === parsed.date && !t.is_paid
+          );
+          for (const ts of matchingUnpaid) {
+            await repos.timesheets.remove('id', ts.id);
+          }
+        }
+      } else if (actionType === 'LEAVE_ACTION' && typeof record.payload.leave_id === 'string') {
+        const nextStatus = (record.payload.status as LeaveRequest['status']) ?? 'Approved';
+        const allLeaves = await repos.leaves.list();
+        const targetLeave = allLeaves.find((l) => l.id === record.payload.leave_id);
+        await repos.leaves.update('id', record.payload.leave_id, {
+          status: nextStatus
+        });
+        if (targetLeave && targetLeave.status !== 'Approved' && nextStatus === 'Approved') {
+          const deductDays = calculateLeavePtoDeduction(targetLeave);
+          if (deductDays > 0) {
+            const allStaff = await repos.staff.list();
+            const emp = allStaff.find((s) => s.emp_id === targetLeave.emp_id);
+            if (emp) {
+              const nextBalance = applyPtoDeduction(emp.pto_balance, deductDays);
+              await repos.staff.update('emp_id', emp.emp_id, { pto_balance: nextBalance });
+            }
+          }
+        }
       } else if (actionType === 'STAFF_TERMINATE' && typeof record.payload.emp_id === 'string') {
         await repos.staff.update('emp_id', record.payload.emp_id, { account_status: 'Suspended' });
       } else if (actionType === 'FORGIVE_UNDERTIME' && typeof record.payload.timesheet_id === 'string') {
         await repos.timesheets.update('id', record.payload.timesheet_id, { undertime_deduct: 0 });
+      } else if (actionType === 'EARLY_OUT_FULL_PAY') {
+        const parsed = parseEarlyOutFullPayPayload(record.payload);
+        if (parsed) {
+          await repos.shiftLogs.update('id', parsed.shift_log_id, {
+            hr_note: EARLY_OUT_APPROVED_NOTE
+          });
+          // Upgrade any matching unpaid timesheet for that employee/date to full 8-hour shift pay
+          const allTs = await repos.timesheets.list();
+          const matchingUnpaid = allTs.filter(
+            (t) => t.emp_id === parsed.emp_id && t.date === parsed.date && !t.is_paid
+          );
+          for (const ts of matchingUnpaid) {
+            const fullRegHrs = 8;
+            const rate = Number(ts.base_rate ?? 0);
+            const fullBasePay = Math.round(fullRegHrs * rate * 100) / 100;
+            const otPay = ts.ot_approved ? Math.round(Number(ts.ot_hrs ?? 0) * rate * 1.25 * 100) / 100 : 0;
+            const ndPay = Number(ts.nd_pay ?? 0);
+            const allowance = Number(ts.allowance ?? 0);
+            const deployAllow = Number(ts.deployment_allowance ?? 0);
+            const taxableGross = fullBasePay + otPay + ndPay + allowance;
+            const sss = Math.round(taxableGross * 0.045 * 100) / 100;
+            const phic = Math.round(taxableGross * 0.025 * 100) / 100;
+            const hdmf = Number(ts.hdmf_deduct ?? 5);
+            const lateDeduct = Number(ts.late_deduct ?? 0);
+            const grossPay = Math.round((taxableGross + deployAllow) * 100) / 100;
+            const netPay = Math.max(0, Math.round((grossPay - (sss + phic + hdmf + lateDeduct)) * 100) / 100);
+            await repos.timesheets.update('id', ts.id, {
+              reg_hrs: fullRegHrs,
+              undertime_deduct: 0,
+              gross_pay: grossPay,
+              sss_deduct: sss,
+              phic_deduct: phic,
+              net_pay: netPay,
+              note: EARLY_OUT_APPROVED_NOTE
+            });
+          }
+        }
+      } else if (actionType === 'PUBLISH_SCHEDULE') {
+        const parsed = parseSchedulePublishPayload(record.payload);
+        if (parsed && parsed.branch) {
+          const existingShifts = await repos.shifts.list();
+          const dateSet = new Set(parsed.dates);
+          const toReplace = existingShifts.filter(
+            (s) => s.branch === parsed.branch && dateSet.has(s.date)
+          );
+          for (const oldShift of toReplace) {
+            await repos.shifts.remove('id', oldShift.id);
+          }
+          for (const nextShift of parsed.shifts) {
+            await repos.shifts.insert(sanitizeShiftForPayload(nextShift));
+          }
+        }
+      } else if (actionType === 'RECIPE_UPDATE') {
+        const parsed = parseRecipeUpdatePayload(record.payload);
+        if (parsed) {
+          const allRecipes = await repos.recipes.list();
+          const currentRecipe = allRecipes.find((r) => r.id === parsed.recipe_id) ?? null;
+          const approvedAtIso = new Date().toISOString();
+          const { corePatch, versionedPatch } = buildApprovedRecipePatch({
+            currentRecipe,
+            record,
+            payload: parsed,
+            approvedAtIso
+          });
+          const fullRes = await repos.recipes.update('id', parsed.recipe_id, versionedPatch);
+          if (!fullRes.success) {
+            // Fallback for older live schemas without version/version_history/yield columns
+            await repos.recipes.update('id', parsed.recipe_id, corePatch);
+          }
+        }
       }
       await repos.approvals.update('id', record.id, { status: 'Approved' });
     }

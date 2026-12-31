@@ -32,6 +32,7 @@ import {
   type BulkProvisionResultRow,
   type ParsedBulkStaffRow
 } from '../domain/hr/BulkStaffImportHelper';
+import { composeLegalName, formatCompanyIdName } from '../domain/hr/EmployeeIdentityEngine';
 import type { Location, Staff } from '../types/database.types';
 
 export interface OnboardStaffModalProps {
@@ -55,16 +56,19 @@ export const OnboardStaffModal: React.FC<OnboardStaffModalProps> = ({
 }) => {
   const [tab, setTab] = useState<ModalTab>('single');
 
-  // Single Employee state
+  // Single Employee state (streamlined name-first onboarding)
   const defaultLoc = locations[0];
   const [empIdOverride, setEmpIdOverride] = useState('');
-  const [fullName, setFullName] = useState('');
+  const [firstName, setFirstName] = useState('');
+  const [middleName, setMiddleName] = useState('');
+  const [lastName, setLastName] = useState('');
   const [role, setRole] = useState('Barista');
   const [branch, setBranch] = useState(defaultLoc?.name ?? 'Calle Taft');
   const [empType, setEmpType] = useState<'Regular' | 'Part-Time'>('Regular');
   const [restriction, setRestriction] = useState('None');
   const [rate, setRate] = useState(String(defaultLoc?.base_rate ?? 80.63));
   const [rateTouched, setRateTouched] = useState(false);
+  const [showOptionalGovIds, setShowOptionalGovIds] = useState(false);
   const [sss, setSss] = useState('');
   const [philHealth, setPhilHealth] = useState('');
   const [pagIbig, setPagIbig] = useState('');
@@ -85,6 +89,16 @@ export const OnboardStaffModal: React.FC<OnboardStaffModalProps> = ({
   const nextAutoEmpId = useMemo(
     () => getNextEmployeeId(existingStaff.map((s) => s.emp_id)),
     [existingStaff]
+  );
+
+  const companyIdPreviewName = useMemo(
+    () =>
+      formatCompanyIdName({
+        firstName,
+        middleName,
+        lastName
+      }),
+    [firstName, middleName, lastName]
   );
 
   // Sync default branch when modal opens or locations load
@@ -114,10 +128,13 @@ export const OnboardStaffModal: React.FC<OnboardStaffModalProps> = ({
 
   const resetSingleForm = () => {
     setEmpIdOverride('');
-    setFullName('');
+    setFirstName('');
+    setMiddleName('');
+    setLastName('');
     setRole('Barista');
     setEmpType('Regular');
     setRestriction('None');
+    setShowOptionalGovIds(false);
     setSss('');
     setPhilHealth('');
     setPagIbig('');
@@ -140,6 +157,9 @@ export const OnboardStaffModal: React.FC<OnboardStaffModalProps> = ({
     rowNumber: number;
     emp_id: string;
     name: string;
+    first_name?: string | null;
+    middle_name?: string | null;
+    last_name?: string | null;
     role: string;
     branch: string;
     rate: number;
@@ -149,11 +169,18 @@ export const OnboardStaffModal: React.FC<OnboardStaffModalProps> = ({
     philhealth_number: string | null;
     pagibig_number: string | null;
   }): Promise<BulkProvisionResultRow> => {
+    const cleanFirst = input.first_name?.trim() || null;
+    const cleanMiddle = input.middle_name?.trim() || null;
+    const cleanLast = input.last_name?.trim() || null;
+
     if (!ENV.IS_DEMO_MODE) {
       try {
         const created = await cipherService.provisionStaff({
           emp_id: input.emp_id,
           name: input.name,
+          first_name: cleanFirst,
+          middle_name: cleanMiddle,
+          last_name: cleanLast,
           role: input.role,
           branch: input.branch,
           rate: input.rate,
@@ -191,6 +218,9 @@ export const OnboardStaffModal: React.FC<OnboardStaffModalProps> = ({
     const res = await repos.staff.insert({
       emp_id: input.emp_id,
       name: await cipherService.encryptForStorage(input.name),
+      first_name: cleanFirst ? await cipherService.encryptForStorage(cleanFirst) : null,
+      middle_name: cleanMiddle ? await cipherService.encryptForStorage(cleanMiddle) : null,
+      last_name: cleanLast ? await cipherService.encryptForStorage(cleanLast) : null,
       role: input.role,
       secondary_roles: [],
       branch: input.branch,
@@ -203,6 +233,7 @@ export const OnboardStaffModal: React.FC<OnboardStaffModalProps> = ({
       manager_id: 'CC-001',
       restriction: input.restriction,
       hire_date: formatFileDate(),
+      statutory_grace_started_at: formatFileDate(),
       password_hash: '',
       reference_photo: null,
       security_question: null,
@@ -239,7 +270,7 @@ export const OnboardStaffModal: React.FC<OnboardStaffModalProps> = ({
       role: input.role,
       branch: input.branch,
       email: `${input.emp_id.toLowerCase()}@callecafe.local`,
-      temporary_password: 'First-login setup (Demo)',
+      temporary_password: 'First-login activation (Demo)',
       status: 'Created'
     };
   };
@@ -257,11 +288,14 @@ export const OnboardStaffModal: React.FC<OnboardStaffModalProps> = ({
       setSingleError(`Employee ID "${chosenId}" already exists.`);
       return;
     }
-    const cleanName = fullName.trim();
-    if (!cleanName) {
-      setSingleError('Full Name is required.');
+    const cleanFirst = firstName.trim();
+    const cleanMiddle = middleName.trim();
+    const cleanLast = lastName.trim();
+    if (!cleanFirst || !cleanLast) {
+      setSingleError('First Name and Last Name are required.');
       return;
     }
+    const cleanName = composeLegalName(cleanFirst, cleanMiddle, cleanLast);
     const numericRate = Number(rate);
     if (!Number.isFinite(numericRate) || numericRate <= 0) {
       setSingleError('Please enter a valid hourly rate.');
@@ -274,6 +308,9 @@ export const OnboardStaffModal: React.FC<OnboardStaffModalProps> = ({
         rowNumber: 1,
         emp_id: chosenId,
         name: cleanName,
+        first_name: cleanFirst,
+        middle_name: cleanMiddle || null,
+        last_name: cleanLast,
         role,
         branch,
         rate: numericRate,
@@ -391,6 +428,9 @@ export const OnboardStaffModal: React.FC<OnboardStaffModalProps> = ({
           rowNumber: row.rowNumber,
           emp_id: row.emp_id,
           name: row.name,
+          first_name: row.first_name,
+          middle_name: row.middle_name,
+          last_name: row.last_name,
           role: row.role,
           branch: row.branch,
           rate: row.rate,
@@ -448,7 +488,7 @@ export const OnboardStaffModal: React.FC<OnboardStaffModalProps> = ({
               Onboard Staff
             </h2>
             <p className="text-xs text-roast/70 mt-0.5">
-              Fast onboarding — employees upload or capture their Master Reference Photo on first login.
+              Streamlined onboarding — enter name & role to issue the Employee ID. Staff complete their 1×1 ID photo, encrypted contact, emergency contact, and government IDs on first login.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -564,17 +604,46 @@ export const OnboardStaffModal: React.FC<OnboardStaffModalProps> = ({
                 )}
 
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  <div className="sm:col-span-2 lg:col-span-2">
-                    <label className="block text-xs font-semibold text-roast/75 mb-1">Full Name *</label>
+                  <div>
+                    <label className="block text-xs font-semibold text-roast/75 mb-1">First Name *</label>
                     <input
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      placeholder="e.g. Juan Dela Cruz"
+                      value={firstName}
+                      onChange={(e) => setFirstName(e.target.value)}
+                      placeholder="e.g. Juan"
                       className="input-field"
                       required
                       autoFocus
                     />
                   </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-roast/75 mb-1">
+                      Middle Name <span className="font-normal text-roast/55">(ID middle initial)</span>
+                    </label>
+                    <input
+                      value={middleName}
+                      onChange={(e) => setMiddleName(e.target.value)}
+                      placeholder="e.g. Dizon"
+                      className="input-field"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-roast/75 mb-1">Last Name *</label>
+                    <input
+                      value={lastName}
+                      onChange={(e) => setLastName(e.target.value)}
+                      placeholder="e.g. Dela Cruz"
+                      className="input-field"
+                      required
+                    />
+                  </div>
+
+                  {companyIdPreviewName && (
+                    <div className="sm:col-span-2 lg:col-span-3 rounded-2xl border border-stone-200 bg-latte/45 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="text-roast/70">Company ID Display Name</span>
+                      <span className="font-heading font-bold text-espresso tracking-tight">{companyIdPreviewName}</span>
+                    </div>
+                  )}
+
                   <div>
                     <label className="block text-xs font-semibold text-roast/75 mb-1">
                       Employee ID <span className="font-normal text-roast/55">(auto: {nextAutoEmpId})</span>
@@ -639,7 +708,7 @@ export const OnboardStaffModal: React.FC<OnboardStaffModalProps> = ({
                     </select>
                   </div>
 
-                  <div className="sm:col-span-2 lg:col-span-2">
+                  <div>
                     <label className="block text-xs font-semibold text-roast/75 mb-1">Fixed Rest Day</label>
                     <select
                       aria-label="Fixed rest day"
@@ -655,39 +724,50 @@ export const OnboardStaffModal: React.FC<OnboardStaffModalProps> = ({
                   </div>
                 </div>
 
-                <div className="border-t border-stone-200 pt-4">
-                  <p className="text-xs font-semibold text-espresso mb-2.5">
-                    Government Statutory IDs <span className="font-normal text-roast/60">(optional — can also be updated later)</span>
-                  </p>
-                  <div className="grid gap-3 sm:grid-cols-3">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-roast/70 mb-1">SSS No.</label>
-                      <input
-                        value={sss}
-                        onChange={(e) => setSss(formatSssInput(e.target.value))}
-                        placeholder="34-1234567-8"
-                        className="input-field font-mono text-xs tabular-nums"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-roast/70 mb-1">PhilHealth No.</label>
-                      <input
-                        value={philHealth}
-                        onChange={(e) => setPhilHealth(formatPhilHealthInput(e.target.value))}
-                        placeholder="12-123456789-0"
-                        className="input-field font-mono text-xs tabular-nums"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-roast/70 mb-1">Pag-IBIG (HDMF) No.</label>
-                      <input
-                        value={pagIbig}
-                        onChange={(e) => setPagIbig(formatPagIbigInput(e.target.value))}
-                        placeholder="1234-5678-9012"
-                        className="input-field font-mono text-xs tabular-nums"
-                      />
-                    </div>
+                <div className="border-t border-stone-200 pt-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs text-roast/75">
+                      Employees will submit their encrypted contact, email, birthdate, emergency contact, 1×1 portrait, and government IDs on first login.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setShowOptionalGovIds((prev) => !prev)}
+                      className="text-xs font-semibold text-caramel hover:underline whitespace-nowrap shrink-0"
+                    >
+                      {showOptionalGovIds ? 'Hide Optional Gov IDs' : 'Pre-fill Gov IDs (Optional)'}
+                    </button>
                   </div>
+                  {showOptionalGovIds && (
+                    <div className="grid gap-3 sm:grid-cols-3">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-roast/70 mb-1">SSS No.</label>
+                        <input
+                          value={sss}
+                          onChange={(e) => setSss(formatSssInput(e.target.value))}
+                          placeholder="34-1234567-8"
+                          className="input-field font-mono text-xs tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-roast/70 mb-1">PhilHealth No.</label>
+                        <input
+                          value={philHealth}
+                          onChange={(e) => setPhilHealth(formatPhilHealthInput(e.target.value))}
+                          placeholder="12-123456789-0"
+                          className="input-field font-mono text-xs tabular-nums"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-roast/70 mb-1">Pag-IBIG (HDMF) No.</label>
+                        <input
+                          value={pagIbig}
+                          onChange={(e) => setPagIbig(formatPagIbigInput(e.target.value))}
+                          placeholder="1234-5678-9012"
+                          className="input-field font-mono text-xs tabular-nums"
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
               </form>
             )

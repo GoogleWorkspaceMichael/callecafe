@@ -1,13 +1,27 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { SECURITY_QUESTIONS } from '../config/constants';
+import { DEMO_OWNER_DEFAULT_PIN, SECURITY_QUESTIONS } from '../config/constants';
 import { ENV } from '../config/env';
 import { cipherService, photoStorage, repos, supabaseClient } from '../di/container';
 import { todayIso } from '../core/data/DemoDataStore';
 import { parseDeviceInfo, todayManilaIso } from '../core/utils/deviceInfo';
+import { isValidOwnerPin } from '../domain/hr/EmployeeIdentityEngine';
 import type { LoginEvent, Staff } from '../types/database.types';
 
 export interface SessionUser extends Staff {
   displayName: string;
+}
+
+export interface FirstTimeSetupProfile {
+  contact_number: string;
+  personal_email: string;
+  birthdate: string;
+  emergency_contact_name: string;
+  emergency_contact_relation: string;
+  emergency_contact_phone: string;
+  sss_number: string | null;
+  philhealth_number: string | null;
+  pagibig_number: string | null;
+  tin_number?: string | null;
 }
 
 export type RecoveryLookupResult =
@@ -19,6 +33,8 @@ export type RecoveryLookupResult =
 interface AuthContextValue {
   user: SessionUser | null;
   deviceId: string;
+  /** Increments on every fresh login so per-login reminders show once per sign-in session. */
+  loginSessionNonce: number;
   isDisciplinaryBannerVisible: boolean;
   login: (identifier: string, password: string) => Promise<
     | { status: 'OK'; user: SessionUser }
@@ -26,11 +42,38 @@ interface AuthContextValue {
     | { status: 'NEEDS_DEVICE_VERIFY'; user: SessionUser }
     | { status: 'LOCKED' | 'SUSPENDED_BLOCKED' | 'INVALID'; message: string }
   >;
+  loginWithOwnerPin: (pin: string) => Promise<
+    | { status: 'OK'; user: SessionUser }
+    | { status: 'INVALID'; message: string }
+  >;
+  updateOwnerPin: (currentPin: string, newPin: string) => Promise<{ ok: boolean; message?: string }>;
   verifyDevice: (empId: string, answer: string) => Promise<{ ok: boolean; message?: string }>;
-  completeFirstTimeSetup: (empId: string, newPassword: string, question: string, answer: string, photoDataUrl: string) => Promise<void>;
+  completeFirstTimeSetup: (
+    empId: string,
+    newPassword: string,
+    question: string,
+    answer: string,
+    photoDataUrl: string,
+    profile?: FirstTimeSetupProfile
+  ) => Promise<void>;
+  updateStatutoryIds: (ids: {
+    sss_number: string | null;
+    philhealth_number: string | null;
+    pagibig_number: string | null;
+    tin_number?: string | null;
+  }) => Promise<{ ok: boolean; message?: string }>;
+  updatePersonalProfile: (profile: {
+    birthdate: string | null;
+    contact_number: string | null;
+    personal_email: string | null;
+    emergency_contact_name: string | null;
+    emergency_contact_relation: string | null;
+    emergency_contact_phone: string | null;
+  }) => Promise<{ ok: boolean; message?: string }>;
   lookupRecoveryAccount: (identifier: string) => Promise<RecoveryLookupResult>;
   resetPasswordWithSecurityAnswer: (empId: string, answer: string, newPassword: string) => Promise<{ ok: boolean; locked?: boolean; remainingAttempts?: number; message?: string }>;
   requestSecurityUnlock: (empId: string) => Promise<{ ok: boolean; message: string }>;
+  updateReferencePhoto: (photoDataUrl: string) => Promise<void>;
   refreshUser: () => Promise<void>;
   logout: () => void;
 }
@@ -51,7 +94,7 @@ const getOrCreateDeviceId = (): string => {
 };
 
 const isSubAdminRole = (role: string): boolean =>
-  ['Admin', 'HR', 'Finance', 'Head Finance', 'Logistics', 'Supervisor', 'Manager', 'Floor Manager'].includes(role);
+  ['Owner', 'Admin', 'HR', 'Finance', 'Head Finance', 'Logistics', 'Supervisor', 'Manager', 'Floor Manager'].includes(role);
 
 const MAX_RECOVERY_ATTEMPTS = 3;
 
@@ -86,7 +129,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [deviceId] = useState<string>(getOrCreateDeviceId);
   const [recoveryAttempts, setRecoveryAttempts] = useState<Record<string, number>>({});
 
+  const [loginSessionNonce, setLoginSessionNonce] = useState(0);
+
   const recordLoginEvent = useCallback(async (staffMember: Staff, eventType: 'LOGIN' | 'LOGOUT') => {
+    if (eventType === 'LOGIN') {
+      setLoginSessionNonce((n) => n + 1);
+    }
     try {
       const info = parseDeviceInfo();
       const evt: LoginEvent = {
@@ -108,6 +156,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [deviceId]);
 
+  const isUnauthorizedError = useCallback((err: unknown): boolean => {
+    if (!err) return false;
+    const status = typeof err === 'object' && 'status' in err ? (err as { status?: number }).status : undefined;
+    if (status === 401) return true;
+    const msg = err instanceof Error ? err.message : String(err);
+    return /unauthorized|invalid or expired session|jwt expired/i.test(msg);
+  }, []);
+
+  const clearExpiredLiveSession = useCallback(async () => {
+    setUser(null);
+    if (!ENV.IS_DEMO_MODE && supabaseClient) {
+      await supabaseClient.auth.signOut({ scope: 'local' }).catch(() => {});
+    }
+  }, []);
+
   const hydrate = useCallback(async (staff: Staff): Promise<SessionUser> => ({
     ...staff,
     displayName: await cipherService.resolvePlain(staff.name)
@@ -115,47 +178,86 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const loadLiveStaffForAuthUid = useCallback(async (authUid: string): Promise<SessionUser | null> => {
     if (!supabaseClient) return null;
-    const { data, error } = await supabaseClient
-      .from('staff_directory')
-      .select('*')
-      .eq('auth_user_id', authUid)
-      .maybeSingle();
-    if (error || !data) return null;
-    return hydrate(data as Staff);
-  }, [hydrate]);
+    try {
+      const { data, error } = await supabaseClient
+        .from('staff_directory')
+        .select('*')
+        .eq('auth_user_id', authUid)
+        .maybeSingle();
+      if (error) {
+        if (isUnauthorizedError(error)) {
+          await clearExpiredLiveSession();
+        }
+        return null;
+      }
+      if (!data) return null;
+      return await hydrate(data as Staff);
+    } catch (err) {
+      if (isUnauthorizedError(err)) {
+        await clearExpiredLiveSession();
+      }
+      return null;
+    }
+  }, [clearExpiredLiveSession, hydrate, isUnauthorizedError]);
 
   const refreshUser = useCallback(async () => {
     if (!user) return;
     if (!ENV.IS_DEMO_MODE && supabaseClient) {
-      const { data } = await supabaseClient.auth.getUser();
-      if (data.user) {
+      try {
+        const { data, error } = await supabaseClient.auth.getUser();
+        if (error || !data.user) {
+          if (error && isUnauthorizedError(error)) {
+            await clearExpiredLiveSession();
+          }
+          return;
+        }
         const fresh = await loadLiveStaffForAuthUid(data.user.id);
         if (fresh) setUser(fresh);
+      } catch (err) {
+        if (isUnauthorizedError(err)) {
+          await clearExpiredLiveSession();
+        }
       }
       return;
     }
     const all = await repos.staff.list();
     const fresh = all.find((s) => s.emp_id === user.emp_id);
-        if (fresh) setUser(await hydrate(fresh));
-  }, [hydrate, loadLiveStaffForAuthUid, user]);
+    if (fresh) setUser(await hydrate(fresh));
+  }, [clearExpiredLiveSession, hydrate, isUnauthorizedError, loadLiveStaffForAuthUid, user]);
 
   useEffect(() => {
     if (!ENV.IS_DEMO_MODE && supabaseClient) {
-      supabaseClient.auth.getSession().then(async ({ data }) => {
-        if (data.session?.user) {
-          const found = await loadLiveStaffForAuthUid(data.session.user.id);
-          if (found && !found.is_locked) setUser(found);
+      let active = true;
+      const { data: sub } = supabaseClient.auth.onAuthStateChange(async (evt, session) => {
+        try {
+          if (!active) return;
+          if (!session?.user) {
+            setUser(null);
+            return;
+          }
+          // Validate/refresh cached initial session before making authenticated server calls
+          if (evt === 'INITIAL_SESSION') {
+            const validToken = await cipherService.getValidAccessToken(false);
+            if (!validToken) {
+              if (active) await clearExpiredLiveSession();
+              return;
+            }
+          }
+          const found = await loadLiveStaffForAuthUid(session.user.id);
+          if (!active) return;
+          if (found && !found.is_locked && found.is_setup_complete) {
+            setUser(found);
+          }
+        } catch (err) {
+          if (active && isUnauthorizedError(err)) {
+            await clearExpiredLiveSession();
+          }
         }
       });
-      const { data: sub } = supabaseClient.auth.onAuthStateChange(async (_evt, session) => {
-        if (!session?.user) {
-          setUser(null);
-          return;
-        }
-        const found = await loadLiveStaffForAuthUid(session.user.id);
-        if (found && !found.is_locked && found.is_setup_complete) setUser(found);
-      });
-      return () => sub.subscription.unsubscribe();
+      return () => {
+        active = false;
+        sub.subscription.unsubscribe();
+      };
     }
 
     const saved = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('calle_session_emp') : null;
@@ -163,14 +265,33 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       repos.staff.list().then(async (all) => {
         const found = all.find((s) => s.emp_id === saved);
         if (found && !found.is_locked) setUser(await hydrate(found));
-      });
+      }).catch(() => {});
     }
-  }, [hydrate, loadLiveStaffForAuthUid]);
+  }, [clearExpiredLiveSession, hydrate, isUnauthorizedError, loadLiveStaffForAuthUid]);
 
   const login: AuthContextValue['login'] = async (identifier, password) => {
+    const cleanRaw = identifier.trim();
+    const cleanPassword = password.trim();
+
+    // Stealth Owner PIN: 6-digit numeric code in Employee ID with blank Password.
+    // Returns identical generic error on mismatch/throttle so no dedicated PIN check is revealed.
+    if (!cleanPassword && isValidOwnerPin(cleanRaw)) {
+      const ownerRes = await loginWithOwnerPin(cleanRaw);
+      if (ownerRes.status === 'OK') return ownerRes;
+      // Fall through only if an actual 6-digit staff record exists; otherwise return generic login error.
+      if (ENV.IS_DEMO_MODE || !supabaseClient) {
+        const all = await repos.staff.list();
+        const staffMatch = all.find((s) => s.emp_id.toUpperCase() === cleanRaw.toUpperCase());
+        if (!staffMatch) {
+          return { status: 'INVALID', message: 'Invalid Employee ID or password.' };
+        }
+      } else {
+        return { status: 'INVALID', message: 'Invalid Employee ID or password.' };
+      }
+    }
+
     // PRODUCTION: Authenticate via Supabase Auth (JWT) — with safe pre-auth check for unregistered accounts!
     if (!ENV.IS_DEMO_MODE && supabaseClient) {
-      const cleanRaw = identifier.trim();
       if (!cleanRaw) return { status: 'INVALID', message: 'Please enter your Employee ID.' };
 
       if (!cleanRaw.includes('@')) {
@@ -183,7 +304,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             return { status: 'NEEDS_SETUP', user: makePendingSetupPlaceholder(check.emp_id ?? cleanRaw.toUpperCase()) };
           }
           if (check.status === 'NOT_FOUND') {
-            return { status: 'INVALID', message: `Employee ID ${cleanRaw.toUpperCase()} was not found in Supabase.` };
+            return { status: 'INVALID', message: 'Invalid Employee ID or password.' };
           }
           if (check.status === 'ERROR' && check.error) {
             return { status: 'INVALID', message: check.error };
@@ -202,7 +323,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (error || !data.user) {
         return {
           status: 'INVALID',
-          message: error?.message ?? 'Invalid login credentials.'
+          message: error?.message ?? 'Invalid Employee ID or password.'
         };
       }
       const hydrated = await loadLiveStaffForAuthUid(data.user.id);
@@ -222,10 +343,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     // DEMO MODE (no Supabase env configured)
-    const cleanId = identifier.trim().toUpperCase();
+    const cleanId = cleanRaw.toUpperCase();
     const all = await repos.staff.list();
     const found = all.find((s) => s.emp_id.toUpperCase() === cleanId);
-    if (!found) return { status: 'INVALID', message: 'Employee ID not found.' };
+    if (!found) return { status: 'INVALID', message: 'Invalid Employee ID or password.' };
     if (found.is_locked) return { status: 'LOCKED', message: 'Account locked after failed verification. HR multi-auth unlock required.' };
 
     const hydrated = await hydrate(found);
@@ -278,7 +399,130 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { ok: true };
   };
 
-  const completeFirstTimeSetup: AuthContextValue['completeFirstTimeSetup'] = async (empId, newPassword, question, answer, photoDataUrl) => {
+  const loginWithOwnerPin: AuthContextValue['loginWithOwnerPin'] = async (rawPin) => {
+    const GENERIC_ERR = 'Invalid Employee ID or password.';
+    const pin = rawPin.trim();
+    if (!isValidOwnerPin(pin)) {
+      return { status: 'INVALID', message: GENERIC_ERR };
+    }
+
+    if (!ENV.IS_DEMO_MODE && supabaseClient) {
+      const res = await cipherService.loginWithOwnerPin(pin);
+      if (!res.ok || !res.access_token || !res.refresh_token) {
+        return { status: 'INVALID', message: GENERIC_ERR };
+      }
+      const { data: sessionData, error } = await supabaseClient.auth.setSession({
+        access_token: res.access_token,
+        refresh_token: res.refresh_token
+      });
+      if (error || !sessionData.user) {
+        return { status: 'INVALID', message: GENERIC_ERR };
+      }
+      const hydrated = await loadLiveStaffForAuthUid(sessionData.user.id);
+      if (!hydrated) {
+        return { status: 'INVALID', message: GENERIC_ERR };
+      }
+      setUser(hydrated);
+      void recordLoginEvent(hydrated, 'LOGIN');
+      return { status: 'OK', user: hydrated };
+    }
+
+    // Demo Mode: mirror 5-attempt / 15-minute silent brute-force lockout
+    const throttleKey = 'calle_demo_pin_throttle';
+    const nowMs = Date.now();
+    try {
+      const rawThrottle = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(throttleKey) : null;
+      const parsed = rawThrottle ? (JSON.parse(rawThrottle) as { count: number; resetAt: number }) : null;
+      if (parsed && parsed.resetAt > nowMs && parsed.count >= 5) {
+        return { status: 'INVALID', message: GENERIC_ERR };
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
+    const all = await repos.staff.list();
+    const owner = all.find((s) => s.role === 'Owner') ?? all.find((s) => s.emp_id === 'CC-000');
+    if (!owner) {
+      return { status: 'INVALID', message: GENERIC_ERR };
+    }
+    const expectedHash = owner.owner_pin_hash || (await cipherService.hashSecret(DEMO_OWNER_DEFAULT_PIN));
+    const providedHash = await cipherService.hashSecret(pin);
+    if (providedHash !== expectedHash) {
+      try {
+        if (typeof sessionStorage !== 'undefined') {
+          const rawThrottle = sessionStorage.getItem(throttleKey);
+          const parsed = rawThrottle ? (JSON.parse(rawThrottle) as { count: number; resetAt: number }) : null;
+          const nextCount = parsed && parsed.resetAt > nowMs ? parsed.count + 1 : 1;
+          sessionStorage.setItem(throttleKey, JSON.stringify({ count: nextCount, resetAt: nowMs + 15 * 60_000 }));
+        }
+      } catch {
+        // Ignore storage errors
+      }
+      return { status: 'INVALID', message: GENERIC_ERR };
+    }
+    try {
+      if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(throttleKey);
+    } catch {
+      // Ignore
+    }
+    const hydrated = await hydrate(owner);
+    setUser(hydrated);
+    sessionStorage.setItem('calle_session_emp', hydrated.emp_id);
+    void recordLoginEvent(hydrated, 'LOGIN');
+    return { status: 'OK', user: hydrated };
+  };
+
+  const updateOwnerPin: AuthContextValue['updateOwnerPin'] = async (currentPin, newPin) => {
+    if (!user || user.role !== 'Owner') {
+      return { ok: false, message: 'Only the Owner account can update the Owner PIN.' };
+    }
+    if (!isValidOwnerPin(currentPin) || !isValidOwnerPin(newPin)) {
+      return { ok: false, message: 'Both current and new PINs must be exactly 6 digits.' };
+    }
+
+    if (!ENV.IS_DEMO_MODE && supabaseClient) {
+      const res = await cipherService.updateOwnerPin(currentPin.trim(), newPin.trim());
+      if (!res.ok) return { ok: false, message: res.error ?? 'Could not update Owner PIN.' };
+      return { ok: true, message: 'Owner PIN updated.' };
+    }
+
+    const all = await repos.staff.list();
+    const owner = all.find((s) => s.emp_id === user.emp_id);
+    if (!owner) return { ok: false, message: 'Owner record not found.' };
+    const expectedHash = owner.owner_pin_hash || (await cipherService.hashSecret(DEMO_OWNER_DEFAULT_PIN));
+    const providedCurrent = await cipherService.hashSecret(currentPin.trim());
+    if (providedCurrent !== expectedHash) {
+      return { ok: false, message: 'Current Owner PIN is incorrect.' };
+    }
+    const nextHash = await cipherService.hashSecret(newPin.trim());
+    await repos.staff.update('emp_id', owner.emp_id, { owner_pin_hash: nextHash });
+    setUser((prev) => (prev ? { ...prev, owner_pin_hash: nextHash } : prev));
+    return { ok: true, message: 'Owner PIN updated.' };
+  };
+
+  const completeFirstTimeSetup: AuthContextValue['completeFirstTimeSetup'] = async (
+    empId,
+    newPassword,
+    question,
+    answer,
+    photoDataUrl,
+    profile
+  ) => {
+    const cleanProfile = profile
+      ? {
+          contact_number: profile.contact_number.trim(),
+          personal_email: profile.personal_email.trim(),
+          birthdate: profile.birthdate.trim(),
+          emergency_contact_name: profile.emergency_contact_name.trim(),
+          emergency_contact_relation: profile.emergency_contact_relation.trim(),
+          emergency_contact_phone: profile.emergency_contact_phone.trim(),
+          sss_number: profile.sss_number,
+          philhealth_number: profile.philhealth_number,
+          pagibig_number: profile.pagibig_number,
+          tin_number: profile.tin_number ?? null
+        }
+      : undefined;
+
     if (!ENV.IS_DEMO_MODE && supabaseClient && photoStorage) {
       const { data: sessionData } = await supabaseClient.auth.getSession();
       if (sessionData.session?.user) {
@@ -288,19 +532,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           `${empId}-reference.jpg`,
           photoDataUrl
         );
-        await cipherService.completeSecuritySetup(question, answer);
+        await cipherService.completeSecuritySetup(question, answer, cleanProfile);
         await cipherService.saveReferencePhoto(photoPath);
         const fresh = await loadLiveStaffForAuthUid(sessionData.session.user.id);
         if (fresh) setUser(fresh);
         return;
       }
 
-      // Unauthenticated first-time claim via crypto-proxy -> sign in -> upload photo
+      // Unauthenticated first-time claim via server route -> sign in -> upload photo
       const claimed = await cipherService.claimFirstTimeAccount({
         emp_id: empId,
         password: newPassword,
         question,
-        answer
+        answer,
+        ...cleanProfile
       });
       const { data: signedIn, error: signInError } = await supabaseClient.auth.signInWithPassword({
         email: claimed.email,
@@ -325,13 +570,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const password_hash = await cipherService.hashSecret(newPassword);
     const security_answer_hash = await cipherService.hashSecret(answer.trim().toLowerCase());
+    const encryptedProfile: Partial<Staff> = cleanProfile
+      ? {
+          contact_number: cleanProfile.contact_number
+            ? await cipherService.encryptForStorage(cleanProfile.contact_number)
+            : null,
+          personal_email: cleanProfile.personal_email
+            ? await cipherService.encryptForStorage(cleanProfile.personal_email)
+            : null,
+          birthdate: cleanProfile.birthdate || null,
+          emergency_contact_name: cleanProfile.emergency_contact_name || null,
+          emergency_contact_relation: cleanProfile.emergency_contact_relation || null,
+          emergency_contact_phone: cleanProfile.emergency_contact_phone
+            ? await cipherService.encryptForStorage(cleanProfile.emergency_contact_phone)
+            : null,
+          sss_number: cleanProfile.sss_number,
+          philhealth_number: cleanProfile.philhealth_number,
+          pagibig_number: cleanProfile.pagibig_number,
+          tin_number: cleanProfile.tin_number ?? null
+        }
+      : {};
+
     await repos.staff.update('emp_id', empId, {
       password_hash,
       security_question: question,
       security_answer_hash,
       reference_photo: photoDataUrl,
       trusted_devices: [deviceId],
-      is_setup_complete: true
+      is_setup_complete: true,
+      ...encryptedProfile
     });
     setRecoveryAttempts((prev) => {
       const next = { ...prev };
@@ -346,6 +613,108 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       sessionStorage.setItem('calle_session_emp', next.emp_id);
       void recordLoginEvent(next, 'LOGIN');
     }
+  };
+
+  const updateStatutoryIds: AuthContextValue['updateStatutoryIds'] = async (ids) => {
+    if (!user) return { ok: false, message: 'Please sign in first.' };
+    const patch: Partial<Staff> = {
+      sss_number: ids.sss_number,
+      philhealth_number: ids.philhealth_number,
+      pagibig_number: ids.pagibig_number,
+      tin_number: ids.tin_number ?? null
+    };
+    let res = await repos.staff.update('emp_id', user.emp_id, patch);
+    if (!res.success && patch.tin_number !== undefined) {
+      // Fallback for live Supabase databases that have not yet run the tin_number column migration
+      const { tin_number: _omit, ...corePatch } = patch;
+      res = await repos.staff.update('emp_id', user.emp_id, corePatch);
+      if (res.success) {
+        setUser((prev) => (prev ? { ...prev, ...corePatch } : prev));
+        return {
+          ok: true,
+          message: 'SSS, PhilHealth, and Pag-IBIG saved. (Run the latest schema update to store TIN in Supabase.)'
+        };
+      }
+    }
+    if (!res.success) {
+      return { ok: false, message: res.error ?? 'Could not save Government IDs.' };
+    }
+    setUser((prev) => (prev ? { ...prev, ...patch } : prev));
+    return { ok: true, message: 'Government statutory IDs updated.' };
+  };
+
+  const updatePersonalProfile: AuthContextValue['updatePersonalProfile'] = async (profile) => {
+    if (!user) return { ok: false, message: 'Please sign in first.' };
+
+    const birthdate = profile.birthdate?.trim() || null;
+    if (birthdate && !/^\d{4}-\d{2}-\d{2}$/.test(birthdate)) {
+      return { ok: false, message: 'Birthday must use YYYY-MM-DD format.' };
+    }
+    const contact = profile.contact_number?.trim() || null;
+    const email = profile.personal_email?.trim() || null;
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return { ok: false, message: 'Please enter a valid personal email address.' };
+    }
+    const iceName = profile.emergency_contact_name?.trim() || null;
+    const iceRel = profile.emergency_contact_relation?.trim() || null;
+    const icePhone = profile.emergency_contact_phone?.trim() || null;
+
+    if (!ENV.IS_DEMO_MODE && supabaseClient) {
+      const res = await cipherService.updatePersonalProfile({
+        birthdate,
+        contact_number: contact,
+        personal_email: email,
+        emergency_contact_name: iceName,
+        emergency_contact_relation: iceRel,
+        emergency_contact_phone: icePhone
+      });
+      if (!res.ok) {
+        return { ok: false, message: res.error ?? 'Could not save personal details.' };
+      }
+      await refreshUser();
+      return { ok: true, message: 'Personal and ICE contact details updated.' };
+    }
+
+    const patch: Partial<Staff> = {
+      birthdate,
+      contact_number: contact ? await cipherService.encryptForStorage(contact) : null,
+      personal_email: email ? await cipherService.encryptForStorage(email) : null,
+      emergency_contact_name: iceName,
+      emergency_contact_relation: iceRel,
+      emergency_contact_phone: icePhone ? await cipherService.encryptForStorage(icePhone) : null
+    };
+    const res = await repos.staff.update('emp_id', user.emp_id, patch);
+    if (!res.success) {
+      return { ok: false, message: res.error ?? 'Could not save personal details.' };
+    }
+    setUser((prev) => (prev ? { ...prev, ...patch } : prev));
+    return { ok: true, message: 'Personal and ICE contact details updated.' };
+  };
+
+  const updateReferencePhoto: AuthContextValue['updateReferencePhoto'] = async (photoDataUrl) => {
+    if (!user) throw new Error('You must be signed in to update your reference photo.');
+    if (!photoDataUrl.startsWith('data:image/')) {
+      throw new Error('Please capture or upload a valid image.');
+    }
+
+    if (!ENV.IS_DEMO_MODE && supabaseClient && photoStorage) {
+      const photoPath = await photoStorage.uploadDataUrl(
+        'verification_photos',
+        `${user.emp_id}-reference-${Date.now()}.jpg`,
+        photoDataUrl
+      );
+      await cipherService.saveReferencePhoto(photoPath);
+      await refreshUser();
+      return;
+    }
+
+    const res = await repos.staff.update('emp_id', user.emp_id, {
+      reference_photo: photoDataUrl
+    });
+    if (!res.success) {
+      throw new Error(res.error ?? 'Could not save reference photo.');
+    }
+    setUser((prev) => (prev ? { ...prev, reference_photo: photoDataUrl } : prev));
   };
 
   const requestSecurityUnlock: AuthContextValue['requestSecurityUnlock'] = async (empId) => {
@@ -511,13 +880,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       value={{
         user,
         deviceId,
+        loginSessionNonce,
         isDisciplinaryBannerVisible: Boolean(user && user.account_status === 'Suspended' && isSubAdminRole(user.role)),
         login,
+        loginWithOwnerPin,
+        updateOwnerPin,
         verifyDevice,
         completeFirstTimeSetup,
+        updateStatutoryIds,
+        updatePersonalProfile,
         lookupRecoveryAccount,
         resetPasswordWithSecurityAnswer,
         requestSecurityUnlock,
+        updateReferencePhoto,
         refreshUser,
         logout
       }}
